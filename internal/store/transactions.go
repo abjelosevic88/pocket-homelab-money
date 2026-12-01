@@ -15,6 +15,7 @@ import (
 // is always applied (nil = nothing visible).
 type TxFilter struct {
 	AccountIDs     []int64
+	IDs            []int64 // only these transactions (nil = any)
 	AccountID      int64
 	Kind           string
 	CategoryIDs    []int64
@@ -86,6 +87,11 @@ func (f *TxFilter) where() (string, []any) {
 	conds = append(conds, "(t.account_id IN "+in+" OR t.to_account_id IN "+in+")")
 	args = append(args, a...)
 	args = append(args, a...)
+	if f.IDs != nil {
+		in, a := inList(f.IDs)
+		conds = append(conds, "t.id IN "+in)
+		args = append(args, a...)
+	}
 	if f.AccountID > 0 {
 		conds = append(conds, "(t.account_id = ? OR t.to_account_id = ?)")
 		args = append(args, f.AccountID, f.AccountID)
@@ -162,6 +168,19 @@ func (f *TxFilter) where() (string, []any) {
 	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
+// orderLimit is the list's order (newest first, or oldest with Oldest) and page.
+func (f *TxFilter) orderLimit() string {
+	order := " ORDER BY t.date DESC, t.time DESC, t.id DESC"
+	if f.Oldest {
+		order = " ORDER BY t.date, t.time, t.id"
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	return order + fmt.Sprintf(" LIMIT %d OFFSET %d", limit, max(0, f.Offset))
+}
+
 // TxTotals summarises a filtered list in the home currency.
 type TxTotals struct {
 	Count     int   `json:"count"`
@@ -193,15 +212,7 @@ func (s *Store) ListTransactions(ctx context.Context, f TxFilter) ([]Transaction
 		return nil, tot, err
 	}
 	tot.Net = tot.Income - tot.Expense
-	order := " ORDER BY t.date DESC, t.time DESC, t.id DESC"
-	if f.Oldest {
-		order = " ORDER BY t.date, t.time, t.id"
-	}
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	q := txSelect + where + order + fmt.Sprintf(" LIMIT %d OFFSET %d", limit, max(0, f.Offset))
+	q := txSelect + where + f.orderLimit()
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, tot, err
@@ -239,6 +250,27 @@ func (s *Store) ListTransactions(ctx context.Context, f TxFilter) ([]Transaction
 		}
 	}
 	return out, tot, nil
+}
+
+// TransactionIDs lists the ids ListTransactions would return for the
+// filter (same fence, order and limit), without loading the rows.
+func (s *Store) TransactionIDs(ctx context.Context, f TxFilter) ([]int64, error) {
+	where, args := f.where()
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories c ON c.id = t.category_id`+
+		where+f.orderLimit(), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // attachSplits loads the parts of split transactions.

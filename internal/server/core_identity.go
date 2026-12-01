@@ -27,7 +27,10 @@ func (s *Server) identityUser(ctx context.Context, issuer, subject, email, name 
 		return nil, err
 	}
 	// Keep background integrations using the person's current verified email.
-	if _, err = s.store.DB.ExecContext(ctx, `UPDATE users SET email=?, name=CASE WHEN ?='' THEN name ELSE ? END WHERE id=?`, email, name, name, id); err != nil {
+	// Written only when it changed: every request comes through here, and
+	// the name shows on the transactions they booked (the change feed).
+	if _, err = s.store.DB.ExecContext(ctx, `UPDATE users SET email=?, name=CASE WHEN ?='' THEN name ELSE ? END WHERE id=? AND (email IS NOT ? OR (?!='' AND name IS NOT ?))`,
+		email, name, name, id, email, name, name); err != nil {
 		return nil, err
 	}
 	return s.store.GetUser(ctx, id)

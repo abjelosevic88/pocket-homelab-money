@@ -150,15 +150,29 @@ func (s *Store) CreateAccount(ctx context.Context, a *Account) error {
 	return nil
 }
 
-// UpdateAccount saves an account.
+// UpdateAccount saves an account. Its name and currency are written only
+// when they change: they show on every transaction of the account, and the
+// change feed lists all of those again when they are written (the interest
+// and Firefly rounds save accounts too).
 func (s *Store) UpdateAccount(ctx context.Context, a *Account) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE accounts SET name = ?, kind = ?, currency = ?, opening_balance = ?, opening_date = ?, institution = ?, number = ?,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET name = ?, currency = ? WHERE id = ? AND (name IS NOT ? OR currency IS NOT ?)`,
+		a.Name, a.Currency, a.ID, a.Name, a.Currency); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET kind = ?, opening_balance = ?, opening_date = ?, institution = ?, number = ?,
 		color = ?, icon = ?, credit_limit = ?, include_net_worth = ?, everyday = ?, direction = ?, interest_rate = ?, interest_auto = ?, principal = ?, payment = ?,
 		payment_day = ?, interest_booked = ?, archived = ?, sort_order = ?, notes = ?, external_id = ?, updated_at = ? WHERE id = ?`,
-		a.Name, a.Kind, a.Currency, a.OpeningBalance, a.OpeningDate, a.Institution, a.Number, a.Color, a.Icon, a.CreditLimit,
+		a.Kind, a.OpeningBalance, a.OpeningDate, a.Institution, a.Number, a.Color, a.Icon, a.CreditLimit,
 		boolInt(a.IncludeNetWorth), boolInt(a.Everyday), dirOr(a.Direction), a.InterestRate, boolInt(a.InterestAuto), a.Principal, a.Payment,
-		a.PaymentDay, a.InterestBooked, boolInt(a.Archived), a.SortOrder, a.Notes, a.ExternalID, Now(), a.ID)
-	return err
+		a.PaymentDay, a.InterestBooked, boolInt(a.Archived), a.SortOrder, a.Notes, a.ExternalID, Now(), a.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteAccount removes an account and every transaction on it.

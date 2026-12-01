@@ -268,10 +268,16 @@ func (s *Store) UpdateSubscription(ctx context.Context, x *Subscription, after .
 }
 
 func updateSubscription(ctx context.Context, db execer, x *Subscription) error {
-	_, err := db.ExecContext(ctx, `UPDATE subscriptions SET name = ?, kind = ?, amount = ?, amount_max = ?, currency = ?, account_id = ?, to_account_id = ?, category_id = ?, tags = ?,
+	// The name shows on its transactions (the change feed lists them again
+	// when it is written): only when it changes. Paying and reminding save
+	// the subscription too.
+	if _, err := db.ExecContext(ctx, `UPDATE subscriptions SET name = ? WHERE id = ? AND name IS NOT ?`, x.Name, x.ID, x.Name); err != nil {
+		return err
+	}
+	_, err := db.ExecContext(ctx, `UPDATE subscriptions SET kind = ?, amount = ?, amount_max = ?, currency = ?, account_id = ?, to_account_id = ?, category_id = ?, tags = ?,
 		payee = ?, description = ?, freq = ?, every = ?, start_date = ?, next_date = ?, end_date = ?, mode = ?, notify_days = ?, match_text = ?, url = ?, icon = ?, notes = ?,
 		active = ?, notified_for = ?, external_id = ?, weekend = ?, nth = ?, month_day = ?, weekday = ?, max_count = ?, done_count = ?, updated_at = ? WHERE id = ?`,
-		x.Name, x.Kind, x.Amount, x.AmountMax, x.Currency, nullI(x.AccountID), nullI(x.ToAccountID), nullI(x.CategoryID), jsonList(x.Tags),
+		x.Kind, x.Amount, x.AmountMax, x.Currency, nullI(x.AccountID), nullI(x.ToAccountID), nullI(x.CategoryID), jsonList(x.Tags),
 		x.Payee, x.Description, x.Freq, x.Every, x.StartDate, x.NextDate, x.EndDate, x.Mode, x.NotifyDays, x.MatchText, x.URL, x.Icon, x.Notes,
 		boolInt(x.Active), x.NotifiedFor, x.ExternalID, x.Weekend, x.Nth, x.MonthDay, x.Weekday, x.MaxCount, x.DoneCount, Now(), x.ID)
 	return err

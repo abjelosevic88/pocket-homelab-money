@@ -429,7 +429,7 @@ func (s *Server) handleExportJSON(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
 	accts, _ := s.store.ListAccounts(ctx, uid, true)
-	txs, _, _ := s.store.ListTransactions(ctx, store.TxFilter{AccountIDs: s.visibleIDs(ctx), Limit: 10000000, Oldest: true})
+	txs, _ := s.exportTransactions(ctx, nil)
 	cats, _ := s.store.ListCategories(ctx, actorID(ctx))
 	tags, _ := s.store.ListTags(ctx, actorID(ctx))
 	subs, _ := s.store.ListSubscriptions(ctx, uid)
@@ -440,7 +440,6 @@ func (s *Server) handleExportJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	tpls, _ := s.store.ListTemplates(ctx, uid)
 	rules, _ := s.store.ListRules(ctx, uid)
-	st, _ := s.store.GetSettings(ctx, actorID(ctx))
 	recs, _, _ := s.store.ListReceipts(ctx, store.ReceiptFilter{UserID: uid, Limit: 500})
 	for off := 500; len(recs) == off; off += 500 {
 		more, _, _ := s.store.ListReceipts(ctx, store.ReceiptFilter{UserID: uid, Limit: 500, Offset: off})
@@ -454,7 +453,28 @@ func (s *Server) handleExportJSON(w http.ResponseWriter, r *http.Request) {
 	merchants, _ := s.store.ListMerchants(ctx, uid)
 	groups, _ := s.store.ListGroups(ctx, uid)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="pocket-money-%s.json"`, store.Today()))
-	writeJSON(w, http.StatusOK, map[string]any{"app": "pocket-money", "version": Version, "exported_at": store.Now(), "home_currency": st.HomeCurrency,
-		"accounts": accts, "categories": cats, "tags": tags, "transactions": txs, "subscriptions": subs, "budgets": budgets, "goals": goals, "templates": tpls, "rules": rules,
-		"receipts": recs, "merchants": merchants, "product_groups": groups})
+	out := s.exportMeta(ctx)
+	for k, v := range map[string]any{"accounts": accts, "categories": cats, "tags": tags, "transactions": txs, "subscriptions": subs, "budgets": budgets, "goals": goals,
+		"templates": tpls, "rules": rules, "receipts": recs, "merchants": merchants, "product_groups": groups} {
+		out[k] = v
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// exportMeta is the export's top-level facts (the change feed sends them too).
+func (s *Server) exportMeta(ctx context.Context) map[string]any {
+	st, _ := s.store.GetSettings(ctx, actorID(ctx))
+	return map[string]any{"app": "pocket-money", "version": Version, "exported_at": store.Now(), "home_currency": st.HomeCurrency}
+}
+
+// exportTransactions is the export's transactions[]: everything on the
+// accounts the person sees, oldest first; ids (non-nil) keeps only those
+// (the change feed loads its records here).
+func (s *Server) exportTransactions(ctx context.Context, ids []int64) ([]store.Transaction, error) {
+	txs, _, err := s.store.ListTransactions(ctx, exportTxFilter(s.visibleIDs(ctx), ids))
+	return txs, err
+}
+
+func exportTxFilter(accountIDs, ids []int64) store.TxFilter {
+	return store.TxFilter{AccountIDs: accountIDs, IDs: ids, Limit: 10000000, Oldest: true}
 }

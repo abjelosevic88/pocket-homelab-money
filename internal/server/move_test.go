@@ -91,9 +91,19 @@ func (p *peer) get(path string) (int, []byte) {
 
 func newMoveServer(t *testing.T) (*Server, string, map[string]any) {
 	t.Helper()
+	return newMoveServerWith(t, nil)
+}
+
+// newMoveServerWith lets wrap answer before Pocket Move's fake Core (more link tokens).
+func newMoveServerWith(t *testing.T, wrap func(http.Handler) http.Handler) (*Server, string, map[string]any) {
+	t.Helper()
 	manifest := map[string]any{}
 	var mu sync.Mutex
-	coreSrv := httptest.NewServer(moveCore(&mu, manifest))
+	fc := moveCore(&mu, manifest)
+	if wrap != nil {
+		fc = wrap(fc)
+	}
+	coreSrv := httptest.NewServer(fc)
 	t.Cleanup(coreSrv.Close)
 	dir := t.TempDir()
 	cfg := &config.Config{DataDir: dir, DBPath: dir + "/t.db", FilesDir: dir + "/files", AuthMode: "local", DefaultCurrency: "BAM", FXProvider: "none",

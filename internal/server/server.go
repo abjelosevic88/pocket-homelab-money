@@ -537,6 +537,7 @@ func (s *Server) Router() http.Handler {
 			r.Post("/import/money.json", s.handleImportMoneyJSON)
 			r.Post("/import/bank.csv", s.handleImportBankCSV)
 			r.Get(strings.TrimPrefix(core.PortablePath, "/api/v1"), portable.Handler())
+			r.Get(strings.TrimPrefix(core.ChangesPath, "/api/v1"), changeFeed.Handler(s.store.DB, s.changeReader()))
 
 			// what Pocket Search, Pocket Day and Pocket Hub ask (capabilities.go)
 			r.Get("/pocket/search", core.SearchHandler(s.pocketSearch))

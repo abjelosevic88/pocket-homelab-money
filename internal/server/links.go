@@ -90,7 +90,7 @@ var errLinkScope = errors.New("outside the link's scope")
 
 // linkAllows reports whether a link token may make this request.
 func linkAllows(p *principal, r *http.Request) bool {
-	if p != nil && (portable.LinkAllows(p.Scopes, r) || capabilities.LinkAllows(p.Scopes, r)) {
+	if p != nil && (portable.LinkAllows(p.Scopes, r) || changeFeed.LinkAllows(p.Scopes, r) || capabilities.LinkAllows(p.Scopes, r)) {
 		return true
 	}
 	for _, lr := range linkRoutes {

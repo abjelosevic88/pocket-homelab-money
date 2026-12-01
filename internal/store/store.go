@@ -55,6 +55,11 @@ func Open(path string, log *slog.Logger) (*Store, error) {
 	if err := s.migrate(); err != nil {
 		return nil, err
 	}
+	// The change feed's journal and triggers, after the migrations (a
+	// rebuilt table has lost its triggers): at every start.
+	if err := ChangeFeed.Install(context.Background(), db); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -76,14 +81,22 @@ func (s *Store) migrate() error {
 		}
 	}
 	sort.Strings(names)
+	var pending []string
 	for _, name := range names {
 		var exists int
 		if err := s.DB.QueryRow(`SELECT COUNT(1) FROM schema_migrations WHERE name = ?`, name).Scan(&exists); err != nil {
 			return err
 		}
-		if exists > 0 {
-			continue
+		if exists == 0 {
+			pending = append(pending, name)
 		}
+	}
+	if len(pending) > 0 {
+		if err := dropChangeTriggers(context.Background(), s.DB); err != nil {
+			return err
+		}
+	}
+	for _, name := range pending {
 		body, err := migrationFS.ReadFile("migrations/" + name)
 		if err != nil {
 			return err
