@@ -97,6 +97,9 @@ type Receipt struct {
 	CreatedAt      string            `json:"created_at"`
 	UpdatedAt      string            `json:"updated_at"`
 	CategoryReason string            `json:"category_reason"`
+	ShopName       string            `json:"shop_name"`    // typed in for a receipt the tax office never sent
+	ShopNote       string            `json:"shop_note"`    // what was bought, typed in with it
+	StillTrying    bool              `json:"still_trying"` // Pocket Money will ask the tax office again
 	Items          []ReceiptItem     `json:"items"`
 	Merchant       *Merchant         `json:"merchant,omitempty"`
 	ItemCount      int               `json:"item_count"`
@@ -237,7 +240,7 @@ func (s *Store) ListScans(ctx context.Context, userID int64, status string, limi
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+scanCols+`, r.transaction_id, COALESCE(NULLIF(m.display_name,''), m.name, ''), COALESCE(r.total, 0), COALESCE(r.currency, '')
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+scanCols+`, r.transaction_id, COALESCE(NULLIF(m.display_name,''), m.name, NULLIF(r.shop_name,''), ''), COALESCE(r.total, 0), COALESCE(r.currency, '')
 		FROM receipt_scans s LEFT JOIN receipts r ON r.id = s.receipt_id LEFT JOIN merchants m ON m.id = r.merchant_id`+where+` ORDER BY s.id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -424,14 +427,16 @@ func (s *Store) SetMerchantPlace(ctx context.Context, id int64, lat, lng *float6
 
 const receiptCols = `r.id, r.user_id, r.provider, r.country, r.receipt_key, r.invoice_number, r.merchant_id, r.location, r.issued_at, r.date, r.time, r.currency,
 	r.total, r.tax_total, r.method, r.payments, r.kind, r.invoice_type, r.referent, r.cashier, r.device, r.journal, r.url, r.complete, r.has_items, r.transaction_id,
-	r.created_at, r.updated_at, (SELECT COUNT(1) FROM receipt_items i WHERE i.receipt_id = r.id), r.category_reason`
+	r.created_at, r.updated_at, (SELECT COUNT(1) FROM receipt_items i WHERE i.receipt_id = r.id), r.category_reason,
+	r.shop_name, r.shop_note, EXISTS(SELECT 1 FROM receipt_scans s WHERE s.receipt_id = r.id AND s.next_try_at != '')`
 
 func scanReceipt(row interface{ Scan(...any) error }) (*Receipt, error) {
 	var r Receipt
 	var payments string
 	if err := row.Scan(&r.ID, &r.UserID, &r.Provider, &r.Country, &r.Key, &r.InvoiceNumber, &r.MerchantID, &r.Location, &r.IssuedAt, &r.Date, &r.Time, &r.Currency,
 		&r.Total, &r.TaxTotal, &r.Method, &payments, &r.Kind, &r.InvoiceType, &r.Referent, &r.Cashier, &r.Device, &r.Journal, &r.URL, &r.Complete, &r.HasItems, &r.TransactionID,
-		&r.CreatedAt, &r.UpdatedAt, &r.ItemCount, &r.CategoryReason); err != nil {
+		&r.CreatedAt, &r.UpdatedAt, &r.ItemCount, &r.CategoryReason,
+		&r.ShopName, &r.ShopNote, &r.StillTrying); err != nil {
 		return nil, notFound(err)
 	}
 	_ = json.Unmarshal([]byte(payments), &r.Payments)
@@ -524,9 +529,9 @@ func (s *Store) ListReceipts(ctx context.Context, f ReceiptFilter) ([]Receipt, i
 		args = append(args, f.To)
 	}
 	for _, w := range strings.Fields(fiscal.Fold(f.Q)) {
-		where += ` AND (EXISTS (SELECT 1 FROM merchants m WHERE m.id = r.merchant_id AND (lower(m.display_name) LIKE ? OR lower(m.name) LIKE ?)) OR EXISTS (SELECT 1 FROM receipt_items i WHERE i.receipt_id = r.id AND i.norm LIKE ?) OR r.invoice_number LIKE ?)`
+		where += ` AND (EXISTS (SELECT 1 FROM merchants m WHERE m.id = r.merchant_id AND (lower(m.display_name) LIKE ? OR lower(m.name) LIKE ?)) OR EXISTS (SELECT 1 FROM receipt_items i WHERE i.receipt_id = r.id AND i.norm LIKE ?) OR r.invoice_number LIKE ? OR lower(r.shop_name) LIKE ? OR lower(r.shop_note) LIKE ?)`
 		like := "%" + w + "%"
-		args = append(args, like, like, like, like)
+		args = append(args, like, like, like, like, like, like)
 	}
 	var total int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM receipts r`+where, args...).Scan(&total); err != nil {
@@ -1033,6 +1038,12 @@ func (s *Store) MarkProductsAsked(ctx context.Context, ids []int64) error {
 	}
 	in, args := inList(ids)
 	_, err := s.DB.ExecContext(ctx, `UPDATE products SET ai_checked = 1 WHERE id IN `+in, args...)
+	return err
+}
+
+// SetReceiptShop names the shop of a receipt by hand, with a line on what was bought.
+func (s *Store) SetReceiptShop(ctx context.Context, id int64, name, note string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE receipts SET shop_name = ?, shop_note = ?, updated_at = ? WHERE id = ?`, name, note, Now(), id)
 	return err
 }
 

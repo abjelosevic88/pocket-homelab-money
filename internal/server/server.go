@@ -435,6 +435,7 @@ func (s *Server) Router() http.Handler {
 			r.Post("/receipts/{id}/book", s.handleBookReceipt)
 			r.Post("/receipts/{id}/split", s.handleSplitReceipt)
 			r.Post("/receipts/{id}/apply", s.handleApplyGuess)
+			r.Put("/receipts/{id}/shop", s.handleSetReceiptShop)
 			r.Get("/scheduled-jobs", s.handleJobs)
 			r.Post("/scheduled-jobs/{id}/run", s.handleRunJob)
 			r.Get("/day-review", s.handleGetDayReview)

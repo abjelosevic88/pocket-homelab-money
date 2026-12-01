@@ -999,7 +999,8 @@ func (s *Server) handleGetReceipt(w http.ResponseWriter, r *http.Request) {
 // withGuess adds what the receipt says today (after the person sorted items),
 // so the page can offer it when the transaction has something else.
 func (s *Server) withGuess(ctx context.Context, rec *store.Receipt) {
-	if rec.UserID != actorID(ctx) || rec.Provider == store.AIProvider {
+	// a receipt booked from its QR code alone has no shop or items to go by
+	if rec.UserID != actorID(ctx) || rec.Provider == store.AIProvider || !rec.Complete {
 		return
 	}
 	g := s.guessReceipt(ctx, rec)
@@ -1018,6 +1019,52 @@ func (s *Server) handleTransactionReceipt(w http.ResponseWriter, r *http.Request
 	}
 	s.withGuess(r.Context(), rec)
 	writeJSON(w, http.StatusOK, rec)
+}
+
+// handleSetReceiptShop names the shop of a receipt the tax office never sent
+// in full (and says what was bought); the transaction gets the shop as payee
+// unless the person already wrote one there.
+func (s *Server) handleSetReceiptShop(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	rec := s.receiptFor(w, r, true)
+	if rec == nil {
+		return
+	}
+	if rec.Complete || rec.Provider == store.AIProvider {
+		writeErr(w, http.StatusBadRequest, "this receipt already has its shop from the tax office")
+		return
+	}
+	var in struct {
+		ShopName string `json:"shop_name"`
+		ShopNote string `json:"shop_note"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	name, note := strings.TrimSpace(in.ShopName), strings.TrimSpace(in.ShopNote)
+	if len([]rune(name)) > 120 || len([]rune(note)) > 500 {
+		writeErr(w, http.StatusBadRequest, "shop is at most 120 characters, what you bought at most 500")
+		return
+	}
+	var updated *store.Transaction
+	if rec.TransactionID != nil {
+		if t, err := s.store.GetTransaction(ctx, *rec.TransactionID); err == nil && s.canWrite(ctx, t.AccountID) {
+			if old := strings.TrimSpace(t.Payee); old == "" || old == rec.ShopName {
+				updated = s.updateTxFrom(ctx, t, &txIn{Payee: &name})
+			}
+		}
+	}
+	if err := s.store.SetReceiptShop(ctx, rec.ID, name, note); err != nil {
+		s.fail(w, err, "receipt shop")
+		return
+	}
+	full, err := s.store.GetReceipt(ctx, rec.ID)
+	if err != nil {
+		s.fail(w, err, "receipt")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"receipt": full, "transaction": updated})
 }
 
 func (s *Server) handleDeleteReceipt(w http.ResponseWriter, r *http.Request) {

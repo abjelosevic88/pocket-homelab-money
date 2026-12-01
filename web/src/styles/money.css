@@ -470,6 +470,7 @@ a.insight:hover { text-decoration: none; background: var(--accent-soft); }
 .rc-icon { font-size: 22px; line-height: 1.2; }
 .rc-shop { flex: 1; min-width: 0; }
 .rc-total { text-align: right; white-space: nowrap; }
+.rc-name-form { display: grid; gap: 10px; background: var(--surface); border-radius: 8px; padding: 10px 12px; }
 .rc-note { font-size: 12.5px; color: var(--text-2); background: var(--surface); border-radius: 8px; padding: 6px 10px; }
 .rc-items { width: 100%; border-collapse: collapse; font-size: 13px; }
 .rc-items td { padding: 4px 0; border-bottom: 1px dashed var(--hairline); vertical-align: top; }

@@ -55,7 +55,7 @@ function ReceiptList() {
               <div key={r.id} className="tx-row" {...clickRow(() => setOpen(r.id))}>
                 <span className="pick"><span className="cat-ico">🧾</span></span>
                 <span className="tx-main">
-                  <span className="t">{r.merchant?.display_name || 'Unknown shop'}{!r.complete && <span title="Shop and items still to come">⏳</span>}{r.kind === 'refund' && <span className="badge warn">refund</span>}</span>
+                  <span className="t">{r.merchant?.display_name || (!r.complete && r.shop_name) || 'Unknown shop'}{!r.complete && (r.still_trying ? <span title="Shop and items still to come">⏳</span> : <span title={r.shop_name ? 'Named by you: the tax office never sent it' : 'The tax office never sent it'}>{r.shop_name ? '✍️' : '⚠️'}</span>)}{r.kind === 'refund' && <span className="badge warn">refund</span>}</span>
                   <span className="s">{[fmtDate(r.date), r.time, r.item_count ? `${r.item_count} items` : '', r.method, r.transaction_id ? '' : 'not booked'].filter(Boolean).join(' · ')}</span>
                 </span>
                 <b className="amt">{r.kind === 'refund' ? '+' : '−'}{fmtMoney(r.total, r.currency, dec)}</b>

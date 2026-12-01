@@ -171,6 +171,10 @@ export interface Receipt {
   complete: boolean; has_items: boolean; transaction_id: number | null; created_at: string; updated_at: string
   items: ReceiptItem[]; merchant?: Merchant; item_count: number
   category_reason: string
+  /** typed in for a receipt the tax office never sent: the shop and what was bought */
+  shop_name: string; shop_note: string
+  /** Pocket Money will ask the tax office about it again */
+  still_trying: boolean
   /** what the receipt says today (after items were sorted) */
   guess?: { category_id: number | null; reason: string; description: string }
 }
