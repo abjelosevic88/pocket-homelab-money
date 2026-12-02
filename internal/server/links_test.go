@@ -49,6 +49,7 @@ func (f *fakeCore) handler(t *testing.T) http.Handler {
 				"pcx_day":    {"transactions:read", "day", "Pocket Day"},
 				"pcx_jobs":   {"jobs:read", "monitoring", "Pocket Monitoring"},
 				"pcx_jobrun": {"jobs:read jobs:run", "monitoring", "Pocket Monitoring"},
+				"pcx_places": {"accounts:read transactions:read transactions:write", "places", "Pocket Places"},
 			}[in.Token]
 			if link[0] == "" {
 				_, _ = w.Write([]byte(`{"active":false}`))
