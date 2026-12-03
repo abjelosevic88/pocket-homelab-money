@@ -92,6 +92,11 @@ func (p sufProvider) Fetch(ctx context.Context, hc *http.Client, u *url.URL) (*R
 		// "Invoice could not be verified": a shop's fiscal device sends a receipt
 		// to the tax office some 30-60 s after printing it, later when offline
 		return nil, raw, ErrNotYet
+	case res.StatusCode == http.StatusBadRequest && p.signed(ctx, hc, target):
+		// Serbia's API answers 400 for a receipt whose QR signature checks out
+		// but whose shop has not uploaded it yet ("the journal will be visible
+		// once the issuer connects to the PURS server"); its web page shows it
+		return nil, raw, ErrNotYet
 	case res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusNotFound:
 		return nil, raw, ErrInvalid
 	case res.StatusCode != http.StatusOK:
@@ -99,6 +104,23 @@ func (p sufProvider) Fetch(ctx context.Context, hc *http.Client, u *url.URL) (*R
 	}
 	rec, err := p.Parse(u, raw)
 	return rec, raw, err
+}
+
+// signed: the tax office's web page accepts the link. It checks the QR code's
+// signature itself and answers 200 even before the shop has sent the receipt;
+// a forged or garbled link gets 400 there too.
+func (p sufProvider) signed(ctx context.Context, hc *http.Client, target string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return false
+	}
+	res, err := hc.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
+	return res.StatusCode == http.StatusOK
 }
 
 // recent: the link says the receipt was printed in the last two days, so the
