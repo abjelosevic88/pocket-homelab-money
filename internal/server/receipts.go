@@ -35,12 +35,16 @@ type scanResult struct {
 	Scan        *store.ReceiptScan `json:"scan"`
 	Receipt     *store.Receipt     `json:"receipt,omitempty"`
 	Transaction *store.Transaction `json:"transaction,omitempty"`
+	// the tax office turned this server away: the app asks this address
+	// itself and sends the same request again with its answer (tax_office)
+	RelayURL string `json:"relay_url,omitempty"`
 }
 
 type scanOptions struct {
 	Source    string
 	AccountID int64
-	Mode      string // "" asks the tax office; later: it said "not yet" a moment ago, just wait; now: book from the QR even when it does not have it yet
+	Mode      string         // "" asks the tax office; later: it said "not yet" a moment ago, just wait; now: book from the QR even when it does not have it yet
+	Answer    *fiscal.Answer // what the tax office told the phone, when it turns this server away
 }
 
 // receiptTransport replaces the network in tests.
@@ -59,6 +63,7 @@ var scanBackoff = []time.Duration{10 * time.Minute, 30 * time.Minute, 2 * time.H
 var waitBackoff = []time.Duration{5 * time.Minute, 20 * time.Minute, 30 * time.Minute, time.Hour, time.Hour, 2 * time.Hour, 2 * time.Hour, 4 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour, 24 * time.Hour}
 
 func (s *Server) scanReceipt(ctx context.Context, text string, opt scanOptions) (*scanResult, error) {
+	ctx = fiscal.WithAnswer(ctx, opt.Answer)
 	uid := actorID(ctx)
 	scan := &store.ReceiptScan{UserID: uid, URL: strings.TrimSpace(text), Status: "pending", Source: opt.Source}
 	if opt.AccountID > 0 {
@@ -96,11 +101,17 @@ func (s *Server) scanReceipt(ctx context.Context, text string, opt scanOptions) 
 }
 
 // processScan runs (or re-runs) a logged scan. mode: see scanOptions.
-func (s *Server) processScan(ctx context.Context, scan *store.ReceiptScan, p fiscal.Provider, mode string) (*scanResult, error) {
+func (s *Server) processScan(ctx context.Context, scan *store.ReceiptScan, p fiscal.Provider, mode string) (res *scanResult, err error) {
 	_, u, err := fiscal.Find(scan.URL)
 	if err != nil {
 		return nil, err
 	}
+	blocked := false
+	defer func() {
+		if res != nil && blocked {
+			res.RelayURL = fiscal.RelayURL(p, u)
+		}
+	}()
 	decoded, _ := p.Decode(u)
 	// the receipt may be stored already: by this scan (a retry) or an earlier one
 	var have *store.Receipt
@@ -129,12 +140,14 @@ func (s *Server) processScan(ctx context.Context, scan *store.ReceiptScan, p fis
 		if len(raw) > 0 {
 			scan.Raw = string(raw)
 		}
+		blocked = errors.Is(ferr, fiscal.ErrBlocked)
 	}
 	// a scan saved to wait keeps waiting whatever went wrong: the tax office not
 	// answering (timeouts, HTTP 500) or, for a receipt older than two days, a 404
 	notYet := errors.Is(ferr, fiscal.ErrNotYet) || (ferr != nil && waitingScan(scan))
 	if notYet && have == nil && mode != "now" && decoded != nil && decoded.Total > 0 {
-		return s.waitForReceipt(ctx, scan, decoded)
+		// the app's answer: the server is turned away, only the app can ask again
+		return s.waitForReceipt(ctx, scan, decoded, blocked || fiscal.HasAnswer(ctx))
 	}
 	if notYet && waitingScan(scan) {
 		// booked from the QR code on request: shop and items are asked for as after an offline scan
@@ -197,7 +210,7 @@ func waitingScan(scan *store.ReceiptScan) bool {
 // waitForReceipt keeps a scan of a receipt the tax office does not have yet,
 // booking nothing, and says when it is asked about again; after the last
 // try it is missing, and the person books it from the QR code or rejects it.
-func (s *Server) waitForReceipt(ctx context.Context, scan *store.ReceiptScan, decoded *fiscal.Receipt) (*scanResult, error) {
+func (s *Server) waitForReceipt(ctx context.Context, scan *store.ReceiptScan, decoded *fiscal.Receipt, blocked bool) (*scanResult, error) {
 	scan.ReceiptKey = decoded.Key
 	withQR(scan, decoded)
 	if scan.Attempts > len(waitBackoff) {
@@ -211,6 +224,9 @@ func (s *Server) waitForReceipt(ctx context.Context, scan *store.ReceiptScan, de
 	next := time.Now().Add(waitBackoff[scan.Attempts-1])
 	scan.Status, scan.NextTryAt = "waiting", next.UTC().Format(time.RFC3339)
 	scan.Message = "Saved. Pocket Money asks the tax office again at " + next.In(decoded.IssuedAt.Location()).Format("15:04") + " and books it with the shop and items once it answers."
+	if blocked {
+		scan.Message = "Saved. This tax office does not answer Pocket Money's server from abroad: Check now in the app asks it from your phone and books it with the shop and items once it has it."
+	}
 	return s.finishScan(ctx, scan, nil, nil)
 }
 
@@ -864,11 +880,12 @@ func (s *Server) handleReceiptProviders(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleScanReceipt(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		URL       string `json:"url"`
-		Text      string `json:"text"`
-		AccountID int64  `json:"account_id"`
-		Source    string `json:"source"`
-		Mode      string `json:"mode"` // later | now, for a receipt the tax office does not have yet
+		URL       string         `json:"url"`
+		Text      string         `json:"text"`
+		AccountID int64          `json:"account_id"`
+		Source    string         `json:"source"`
+		Mode      string         `json:"mode"`       // later | now, for a receipt the tax office does not have yet
+		TaxOffice *fiscal.Answer `json:"tax_office"` // the tax office's answer to the app, after a relay_url
 	}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		if err := decode(r, &in); err != nil {
@@ -893,7 +910,7 @@ func (s *Server) handleScanReceipt(w http.ResponseWriter, r *http.Request) {
 	if in.Mode != "later" && in.Mode != "now" {
 		in.Mode = ""
 	}
-	res, err := s.scanReceipt(r.Context(), in.URL, scanOptions{Source: in.Source, AccountID: in.AccountID, Mode: in.Mode})
+	res, err := s.scanReceipt(r.Context(), in.URL, scanOptions{Source: in.Source, AccountID: in.AccountID, Mode: in.Mode, Answer: in.TaxOffice})
 	if err != nil {
 		s.fail(w, err, "scan receipt")
 		return
@@ -1174,7 +1191,16 @@ func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRetryScan(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	var in struct {
+		TaxOffice *fiscal.Answer `json:"tax_office"` // the tax office's answer to the app, after a relay_url
+	}
+	if r.ContentLength != 0 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		if err := decode(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid json")
+			return
+		}
+	}
+	ctx := fiscal.WithAnswer(r.Context(), in.TaxOffice)
 	scan, err := s.store.GetScan(ctx, actorID(ctx), idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "scan")

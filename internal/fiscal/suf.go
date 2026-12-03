@@ -71,56 +71,96 @@ func (p sufProvider) Decode(u *url.URL) (*Receipt, error) {
 	return r, nil
 }
 
+// jsonURL is the address that answers the whole receipt when asked for JSON.
+func (p sufProvider) jsonURL(u *url.URL) string {
+	return fmt.Sprintf("https://%s/v/?vl=%s", p.host, url.QueryEscape(p.vl(u)))
+}
+
+// RelayURL: Serbia's tax office turns away addresses outside the country, so
+// a server abroad has the phone ask it (see Answer).
+func (p sufProvider) RelayURL(u *url.URL) string { return p.jsonURL(u) }
+
 func (p sufProvider) Fetch(ctx context.Context, hc *http.Client, u *url.URL) (*Receipt, []byte, error) {
-	target := fmt.Sprintf("https://%s/v/?vl=%s", p.host, url.QueryEscape(p.vl(u)))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	target := p.jsonURL(u)
+	// a redirect means "go away" (Serbia sends foreign addresses to
+	// /Error/ServiceUnavailable, which redirects again: an endless loop)
+	c := *hc
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	status, raw, err := sufGet(ctx, &c, target, true)
 	if err != nil {
 		return nil, nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	res, err := hc.Do(req)
+	return p.answer(u, Answer{Status: status, Body: string(raw)}, func() int {
+		page, _, _ := sufGet(ctx, &c, target, false)
+		return page
+	})
+}
+
+// FromAnswer reads the tax office's answer as the phone got it: the same
+// steps as Fetch, and it must be this receipt (number and total as signed in
+// the QR code), so a mistaken or made-up answer books nothing.
+func (p sufProvider) FromAnswer(u *url.URL, a Answer) (*Receipt, []byte, error) {
+	rec, raw, err := p.answer(u, a, func() int { return a.PageStatus })
 	if err != nil {
-		return nil, nil, err
+		return rec, raw, err
 	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
-	if err != nil {
-		return nil, nil, err
+	if d, derr := p.Decode(u); derr == nil && d != nil && (d.InvoiceNumber != rec.InvoiceNumber || d.Total != rec.Total) {
+		return nil, raw, fmt.Errorf("the answer the app sent is for another receipt (%s)", rec.InvoiceNumber)
 	}
+	return rec, raw, nil
+}
+
+func (p sufProvider) answer(u *url.URL, a Answer, page func() int) (*Receipt, []byte, error) {
+	raw := []byte(a.Body)
 	switch {
-	case res.StatusCode == http.StatusNotFound && p.recent(u):
+	case a.Status == http.StatusNotFound && p.recent(u):
 		// "Invoice could not be verified": a shop's fiscal device sends a receipt
 		// to the tax office some 30-60 s after printing it, later when offline
 		return nil, raw, ErrNotYet
-	case res.StatusCode == http.StatusBadRequest && p.signed(ctx, hc, target):
+	case a.Status == http.StatusBadRequest && page() == http.StatusOK:
 		// Serbia's API answers 400 for a receipt whose QR signature checks out
 		// but whose shop has not uploaded it yet ("the journal will be visible
-		// once the issuer connects to the PURS server"); its web page shows it
+		// once the issuer connects to the PURS server"). Its web page checks
+		// the signature itself and shows the receipt; a forged or garbled link
+		// gets 400 there too.
 		return nil, raw, ErrNotYet
-	case res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusNotFound:
+	case a.Status == http.StatusBadRequest || a.Status == http.StatusNotFound:
 		return nil, raw, ErrInvalid
-	case res.StatusCode != http.StatusOK:
-		return nil, raw, fmt.Errorf("tax office answered HTTP %d", res.StatusCode)
+	case a.Status >= 300 && a.Status < 400:
+		return nil, raw, ErrBlocked
+	case a.Status != http.StatusOK:
+		return nil, raw, fmt.Errorf("tax office answered HTTP %d", a.Status)
 	}
 	rec, err := p.Parse(u, raw)
 	return rec, raw, err
 }
 
-// signed: the tax office's web page accepts the link. It checks the QR code's
-// signature itself and answers 200 even before the shop has sent the receipt;
-// a forged or garbled link gets 400 there too.
-func (p sufProvider) signed(ctx context.Context, hc *http.Client, target string) bool {
+// sufGet asks for target, as JSON or as the web page; status and body.
+func sufGet(ctx context.Context, hc *http.Client, target string, asJSON bool) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return false
+		return 0, nil, err
+	}
+	if asJSON {
+		req.Header.Set("Accept", "application/json")
 	}
 	res, err := hc.Do(req)
 	if err != nil {
-		return false
+		return 0, nil, err
 	}
 	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
-	return res.StatusCode == http.StatusOK
+	limit := int64(4 << 20)
+	if !asJSON {
+		limit = 1 << 20
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, limit))
+	if err != nil {
+		return 0, nil, err
+	}
+	if !asJSON {
+		raw = nil
+	}
+	return res.StatusCode, raw, nil
 }
 
 // recent: the link says the receipt was printed in the last two days, so the

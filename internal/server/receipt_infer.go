@@ -682,6 +682,7 @@ type peekOut struct {
 	NotYet       bool       `json:"not_yet,omitempty"`       // the tax office does not have it yet: wait for it, or book from the QR code
 	WaitingSince string     `json:"waiting_since,omitempty"` // saved before and waiting already
 	Unreachable  bool       `json:"unreachable,omitempty"`   // not_yet because the tax office did not answer (timeout, HTTP 500)
+	RelayURL     string     `json:"relay_url,omitempty"`     // the tax office turned this server away: the app asks this itself and peeks again with tax_office
 	Existing     *struct {
 		ReceiptID     int64  `json:"receipt_id"`
 		TransactionID *int64 `json:"transaction_id"`
@@ -697,12 +698,14 @@ func (s *Server) handlePeekReceipt(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
 	var in struct {
-		URL string `json:"url"`
+		URL       string         `json:"url"`
+		TaxOffice *fiscal.Answer `json:"tax_office"` // the tax office's answer to the app, after a relay_url
 	}
 	if err := decode(r, &in); err != nil || strings.TrimSpace(in.URL) == "" {
 		writeErr(w, http.StatusBadRequest, "send the receipt link as url")
 		return
 	}
+	ctx = fiscal.WithAnswer(ctx, in.TaxOffice)
 	p, u, err := fiscal.Find(in.URL)
 	if err != nil {
 		writeJSON(w, http.StatusOK, peekOut{Message: err.Error(), Items: []peekItem{}})
@@ -766,6 +769,10 @@ func (s *Server) handlePeekReceipt(w http.ResponseWriter, r *http.Request) {
 		rec = decoded
 		out.NotYet, out.Unreachable = true, true
 		out.Message = "The tax office did not answer (" + fiscal.Brief(ferr) + "). The receipt is valid: save it and Pocket Money asks again in 5 minutes and books it with the shop and items."
+		if errors.Is(ferr, fiscal.ErrBlocked) {
+			out.RelayURL = fiscal.RelayURL(p, u)
+			out.Message = "This tax office does not answer Pocket Money's server from abroad. The receipt is valid: save it, and Check now in the app asks the tax office from your phone."
+		}
 		if open, err := s.store.OpenScanByKey(ctx, uid, p.ID(), decoded.Key); err == nil {
 			out.WaitingSince = open.CreatedAt
 			out.Message = "Saved already. The tax office is not answering; Pocket Money keeps asking and books it once it does."
