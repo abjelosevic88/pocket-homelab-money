@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, V1 } from '../lib/api'
 import { useApp } from '../lib/app-context'
 import { ago, decimalsOf, fmtDate, fmtMoney } from '../lib/format'
+import { PHONE_CHECKED } from '../lib/receipts'
 import type { GuessRun, Merchant, Receipt, ReceiptProvider, ReceiptScan, ReceiptSettings, ScanStatus, ShopRule } from '../lib/types'
 import { Card, CopyField, Empty, Field, Loading, MenuButton, Modal, PageHeader, Segmented, SettingRow, Spinner, Switch, Tabs, clickRow, errMsg, useAsync, useDebounce, useToast } from '../components/ui'
 import { AccountSelect, CategorySelect } from '../components/pickers'
@@ -122,6 +123,9 @@ function Waiting({ onBooked }: { onBooked: () => void }) {
   return (
     <Card title={`Waiting for the tax office · ${data.total}`} className="waiting-card">
       <p className="muted small" style={{ marginTop: 0 }}>Scanned before the shop sent them to the tax office. Nothing is booked yet: Pocket Money asks again through the day and books each one with its shop and items once it is there.</p>
+      {data.items.some(s => PHONE_CHECKED.has(s.country)) && (
+        <p className="muted small">🇷🇸 Serbia's tax office does not answer Pocket Money from abroad, and this page cannot reach it either. The Pocket Homelab app checks Serbian receipts from your phone when you open Money → Receipts, or tap Check now there. That works while the phone is in Serbia.</p>
+      )}
       <div className="waiting-list">
         {data.items.map(s => {
           const when = s.issued_at ? new Date(s.issued_at) : null
@@ -131,11 +135,11 @@ function Waiting({ onBooked }: { onBooked: () => void }) {
               <span className="pick"><span className="cat-ico">{s.status === 'missing' ? '⚠️' : '⏳'}</span></span>
               <span className="tx-main">
                 <span className="t">{when ? `${fmtDate(s.issued_at!.slice(0, 10))} ${hm(when)}` : s.receipt_key}{s.status === 'missing' && <span className="badge danger">still missing</span>}</span>
-                <span className="s">{s.status === 'missing' ? s.message : <>scanned {ago(s.created_at)}{s.next_try_at && <> · next check at {hm(new Date(s.next_try_at))}</>}</>}</span>
+                <span className="s">{s.status === 'missing' ? s.message : <>scanned {ago(s.created_at)}{PHONE_CHECKED.has(s.country) ? <> · checked from the app</> : s.next_try_at && <> · next check at {hm(new Date(s.next_try_at))}</>}</>}</span>
               </span>
               {s.total > 0 && <b className="amt">−{fmtMoney(s.total, s.currency, decimalsOf(s.currency, currencies))}</b>}
               <span className="row waiting-actions" style={{ gap: 6 }}>
-                <button type="button" className="btn sm" disabled={busy === s.id} onClick={() => act(s, 'retry')} title="Ask the tax office now">{busy === s.id ? <Spinner /> : <Icon name="refresh" size={14} />}Check now</button>
+                {!PHONE_CHECKED.has(s.country) && <button type="button" className="btn sm" disabled={busy === s.id} onClick={() => act(s, 'retry')} title="Ask the tax office now">{busy === s.id ? <Spinner /> : <Icon name="refresh" size={14} />}Check now</button>}
                 <button type="button" className="btn sm" disabled={busy === s.id} onClick={() => act(s, 'book')} title="Book the total and time from the QR code now; shop and items follow if the tax office ever has it">Book from QR</button>
                 <button type="button" className="btn sm danger-ghost" disabled={busy === s.id} onClick={() => act(s, 'reject')} title="Stop waiting, book nothing"><Icon name="x" size={14} />Reject</button>
               </span>

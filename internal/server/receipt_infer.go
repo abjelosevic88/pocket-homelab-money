@@ -760,6 +760,10 @@ func (s *Server) handlePeekReceipt(w http.ResponseWriter, r *http.Request) {
 		rec = decoded
 		out.NotYet = true
 		out.Message = "The tax office does not have this receipt yet: shops often send them late. Save it and Pocket Money keeps asking through the day and books it once it is there."
+		if fiscal.HasAnswer(ctx) {
+			// the phone asked: the server is turned away, so only the app can ask again
+			out.Message = "The tax office does not have this receipt yet: shops often send them late. Save it: the Pocket Homelab app checks it from your phone when you open Money → Receipts (or tap Check now there) and books it with the shop and items once it is there."
+		}
 		if open, err := s.store.OpenScanByKey(ctx, uid, p.ID(), decoded.Key); err == nil {
 			out.WaitingSince = open.CreatedAt
 			out.Message = "Saved already, still waiting for the tax office. Pocket Money keeps asking and books it once it is there."
@@ -771,7 +775,7 @@ func (s *Server) handlePeekReceipt(w http.ResponseWriter, r *http.Request) {
 		out.Message = "The tax office did not answer (" + fiscal.Brief(ferr) + "). The receipt is valid: save it and Pocket Money asks again in 5 minutes and books it with the shop and items."
 		if errors.Is(ferr, fiscal.ErrBlocked) {
 			out.RelayURL = fiscal.RelayURL(p, u)
-			out.Message = "This tax office does not answer Pocket Money's server from abroad. The receipt is valid: save it, and Check now in the app asks the tax office from your phone."
+			out.Message = "Serbia's tax office does not answer Pocket Money's server from abroad. The receipt is valid: save it, and the Pocket Homelab app checks it from your phone when you open Money → Receipts (or tap Check now there)."
 		}
 		if open, err := s.store.OpenScanByKey(ctx, uid, p.ID(), decoded.Key); err == nil {
 			out.WaitingSince = open.CreatedAt

@@ -225,7 +225,7 @@ func (s *Server) waitForReceipt(ctx context.Context, scan *store.ReceiptScan, de
 	scan.Status, scan.NextTryAt = "waiting", next.UTC().Format(time.RFC3339)
 	scan.Message = "Saved. Pocket Money asks the tax office again at " + next.In(decoded.IssuedAt.Location()).Format("15:04") + " and books it with the shop and items once it answers."
 	if blocked {
-		scan.Message = "Saved. This tax office does not answer Pocket Money's server from abroad: Check now in the app asks it from your phone and books it with the shop and items once it has it."
+		scan.Message = "Saved. Serbia's tax office does not answer Pocket Money's server from abroad: the Pocket Homelab app checks it from your phone when you open Money → Receipts (or tap Check now there) and books it with the shop and items once it is there."
 	}
 	return s.finishScan(ctx, scan, nil, nil)
 }
