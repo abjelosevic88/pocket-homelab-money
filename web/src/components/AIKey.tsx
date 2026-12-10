@@ -15,7 +15,7 @@ export function KeyNote({ info, feature, on }: { info?: AIKeyInfo; feature: stri
   return (
     <div className={`callout ${on ? 'warn' : ''} mt-sm`}>
       <Icon name="key" size={15} />
-      <span>Automatic {feature} needs an Anthropic API key in Pocket AI.<SetUp url={info.setup_url} /></span>
+      <span>Automatic {feature} needs an API key (Anthropic, OpenAI or Google) in Pocket AI.<SetUp url={info.setup_url} /></span>
     </div>
   )
 }
@@ -26,7 +26,7 @@ export function KeyBanner({ info, feature, className = 'mb' }: { info?: AIKeyInf
   return (
     <div className={`callout warn ${className}`}>
       <Icon name="key" size={15} />
-      <span>Automatic {feature} {feature.endsWith('s') ? 'are' : 'is'} paused until you add an Anthropic API key in Pocket AI. What you start yourself still works.<SetUp url={info.setup_url || info.notice.setup_url} /></span>
+      <span>Automatic {feature} {feature.endsWith('s') ? 'are' : 'is'} paused until you add an AI API key in Pocket AI. What you start yourself still works.<SetUp url={info.setup_url || info.notice.setup_url} /></span>
     </div>
   )
 }
