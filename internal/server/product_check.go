@@ -77,6 +77,9 @@ func (s *Server) runProductCheck(ctx context.Context, trigger string, only []int
 // AI out, "" is the person's setting): a scan places by keywords and similar
 // products before booking and asks the AI after (refineLater).
 func (s *Server) runProductCheckMode(ctx context.Context, trigger string, only []int64, mode string) (*store.ProductCheckRun, error) {
+	if trigger != "manual" {
+		ctx = autoAI(ctx, featGrouping) // the daily check and grouping on scan run by themselves
+	}
 	uid := actorID(ctx)
 	rs := s.store.GetReceiptSettings(ctx, uid)
 	if mode == "" {
@@ -329,8 +332,12 @@ func (s *Server) aiGroupProducts(ctx context.Context, ask []store.UngroupedProdu
 			ids = append(ids, p.ID)
 		}
 		if err != nil {
+			if s.aiRefused(ctx, err) {
+				return placed, sugg, err.Error() // the products are asked again once there is a key
+			}
 			return placed, sugg, "AI failed: " + err.Error()
 		}
+		s.aiAnswered(ctx)
 		_ = s.store.MarkGroupAsked(ctx, ids)
 		for _, it := range out.Items {
 			if it.N >= 1 && it.N <= len(batch) && valid[int64(it.GroupID)] {

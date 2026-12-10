@@ -10,6 +10,7 @@ import type { DayFinding, DayFindingTx, DayReviewState } from '../lib/types'
 import { Card, Empty, Loading, PageHeader, Segmented, SettingRow, Spinner, Switch, errMsg, useAsync, useToast } from '../components/ui'
 import { Select } from '../components/Select'
 import { Icon } from '../components/icons'
+import { KeyBanner, KeyNote } from '../components/AIKey'
 
 const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const yesterday = () => { const d = new Date(); d.setDate(d.getDate() - 1); return isoDay(d) }
@@ -53,10 +54,12 @@ export default function Review() {
         <button type="button" className="btn primary" disabled={busy || !data.ai_ready} onClick={runNow}>{busy ? <><Spinner /> Reviewing…</> : <><Icon name="sparkles" size={15} />Review this day</>}</button>
       </>} />
 
+      <KeyBanner info={data.ai_key} feature="day review" />
       <Card title="Settings">
         <SettingRow title="Review every day" help={<>Looks over the day before. <b>Report</b> lists what looks off for you to apply or ignore. <b>Fix</b> also corrects categories and descriptions itself (undo below); possible duplicates and odd amounts are always left to you. {data.ai_ready ? <b>{data.ai_detail}.</b> : <span className="bad">{data.ai_detail}</span>}</>}>
           <Segmented size="sm" value={st.mode} onChange={v => saveSettings({ mode: v })} options={[{ value: 'off', label: 'Off' }, { value: 'report', label: 'Report', disabled: !data.ai_ready && st.mode !== 'report' }, { value: 'fix', label: 'Fix', disabled: !data.ai_ready && st.mode !== 'fix' }]} />
         </SettingRow>
+        <KeyNote info={data.ai_key} feature="day review" on={st.mode !== 'off'} />
         <SettingRow title="At" help="The past day is reviewed at this hour (00:00 = right after midnight).">
           <div style={{ width: 120 }}><Select value={String(st.hour)} onChange={v => saveSettings({ hour: Number(v) })} options={hours} /></div>
         </SettingRow>

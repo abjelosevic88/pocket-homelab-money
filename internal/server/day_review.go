@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	core "github.com/abjelosevic88/pocket-homelab-core/sdk"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/abjelosevic88/pocket-homelab-money/internal/notify"
@@ -127,8 +128,13 @@ func (s *Server) runDayReview(ctx context.Context, day, trigger string) (*store.
 		usage, err := client.JSON(actx, dayReviewPrompt, prompt, &out)
 		cancel()
 		s.store.LogAI(ctx, uid, "day-review", usage.Model, usage.PromptTokens, usage.CompletionTokens)
+		if err != nil && s.aiRefused(ctx, err) {
+			return nil, err // the nightly review without an API key: noted, no empty run
+		}
 		if err != nil {
 			run.Error = err.Error()
+		} else {
+			s.aiAnswered(ctx)
 		}
 		run.Note = clip(strings.TrimSpace(out.Note), 200)
 		seen := map[int64]bool{}
@@ -193,6 +199,7 @@ func clip(s string, n int) string {
 // maybeDayReview runs the daily review once a day at the person's hour, for
 // the day before.
 func (s *Server) maybeDayReview(ctx context.Context) {
+	ctx = autoAI(ctx, featDayReview)
 	uid := actorID(ctx)
 	ds := s.store.GetDayReviewSettings(ctx, uid)
 	if ds.Mode == "off" {
@@ -213,6 +220,10 @@ func (s *Server) maybeDayReview(ctx context.Context) {
 		return // nothing booked, no empty report
 	}
 	run, err := s.runDayReview(ctx, day, "daily")
+	if _, refused := core.IsAPIKeyRequired(err); refused {
+		_ = s.store.CachePut(ctx, key, "") // reviewed once Pocket AI has a key (the notice says so)
+		return
+	}
 	if err != nil {
 		s.log.Warn("day review", "user", uid, "err", err)
 		return
@@ -326,7 +337,7 @@ func (s *Server) dayReviewOut(ctx context.Context) map[string]any {
 	}
 	client, detail := s.receiptAI(ctx)
 	return map[string]any{"settings": s.store.GetDayReviewSettings(ctx, uid), "ai_ready": client != nil, "ai_detail": detail,
-		"open": s.store.OpenDayFindings(ctx, uid), "reviews": out}
+		"open": s.store.OpenDayFindings(ctx, uid), "reviews": out, "ai_key": s.aiKeyInfo(ctx)}
 }
 
 func (s *Server) handleGetDayReview(w http.ResponseWriter, r *http.Request) {

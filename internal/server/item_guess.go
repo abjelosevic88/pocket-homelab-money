@@ -192,6 +192,13 @@ func (s *Server) guessItems(ctx context.Context, ids []int64, trigger string) (*
 		usage, err := client.JSON(actx, itemGuessPrompt, "The expenses:\n"+list.String()+"\n"+kb.String(), &out)
 		cancel()
 		s.store.LogAI(ctx, uid, "item-guess", usage.Model, usage.PromptTokens, usage.CompletionTokens)
+		if err != nil && s.aiRefused(ctx, err) {
+			// automatic and no API key in Pocket AI: not a failure; these
+			// expenses stay unasked and are guessed once a key is there
+			run.Error = err.Error()
+			run.Done = run.Next
+			break
+		}
 		if err != nil {
 			run.Error = err.Error()
 			for _, t := range batch {
@@ -204,6 +211,7 @@ func (s *Server) guessItems(ctx context.Context, ids []int64, trigger string) (*
 			setLiveGuess(uid, run)
 			continue
 		}
+		s.aiAnswered(ctx)
 		answered := map[int64]bool{}
 		for _, a := range out.Expenses {
 			t := byID[int64(a.ID)]
@@ -389,6 +397,7 @@ func (s *Server) guessOnEntry(ctx context.Context, t *store.Transaction) {
 	if !s.store.GetReceiptSettings(ctx, t.UserID).GuessItems {
 		return
 	}
+	ctx = autoAI(ctx, featItemGuess) // nobody pressed anything: it was saved
 	if client, _ := s.receiptAI(ctx); client == nil {
 		return // the hourly retry asks once an AI is there
 	}
@@ -406,6 +415,7 @@ func (s *Server) guessOnEntry(ctx context.Context, t *store.Transaction) {
 // expenses of the last days that were never asked about (no AI at the time)
 // or whose answer failed.
 func (s *Server) retryItemGuesses(ctx context.Context) {
+	ctx = autoAI(ctx, featItemGuess)
 	uid := actorID(ctx)
 	if !s.store.GetReceiptSettings(ctx, uid).GuessItems {
 		return

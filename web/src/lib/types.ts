@@ -197,6 +197,13 @@ export interface ReceiptSettings {
   group_job: 'off' | 'keywords' | 'ai'; group_job_hour: number; group_job_notify: boolean; group_on_scan: boolean; ai_review: boolean
   group_auto_create: boolean; guess_items: boolean; guess_pending: number
   guess_last: GuessRun | null; guess_running: GuessRun | null
+  ai_key?: AIKeyInfo
+}
+/** Pocket AI and the app's automatic features: missing = no Anthropic API key there, so they don't run;
+ *  notice = Pocket AI turned one away (cleared once one runs again); auto = the features switched on. */
+export interface AIKeyInfo {
+  missing: boolean; setup_url?: string; auto: string[]
+  notice?: { message: string; setup_url: string; feature: string; at: string }
 }
 /** One run of the AI guessing items for typed expenses; done/next count while it runs. */
 export interface GuessRun {
@@ -237,4 +244,5 @@ export interface DayReviewRun {
 export interface DayReviewState {
   settings: { mode: 'off' | 'report' | 'fix'; hour: number; notify: boolean }
   ai_ready: boolean; ai_detail: string; open: number; reviews: DayReviewRun[]
+  ai_key?: AIKeyInfo
 }

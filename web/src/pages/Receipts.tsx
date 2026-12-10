@@ -11,6 +11,7 @@ import { Select } from '../components/Select'
 import { ReceiptCard } from '../components/ReceiptCard'
 import { ReceiptScanner } from '../components/ReceiptScanner'
 import { Icon } from '../components/icons'
+import { KeyBanner, KeyNote } from '../components/AIKey'
 
 type Tab = 'receipts' | 'log' | 'shops' | 'setup'
 
@@ -304,6 +305,8 @@ function GuessItems({ st, save }: { st: ReceiptSettings; save: (p: Partial<Recei
       <SettingRow title="Guess items when I save an expense" help={<>A few seconds after it is saved (web, quick add, templates, the phone app, or another Pocket app such as Garage), the AI reads the description and splits the amount by what such things usually cost, using your products' last prices. Editing the amount or description guesses again; a scanned receipt for the same purchase replaces the guess. {st.ai_ready ? <b>{st.ai_detail}.</b> : <span className="bad">{st.ai_detail}</span>}</>}>
         <Switch checked={st.guess_items && st.ai_ready} disabled={!st.ai_ready} onChange={v => save({ guess_items: v })} />
       </SettingRow>
+      <KeyNote info={st.ai_key} feature="item guesses" on={st.guess_items && st.ai_ready} />
+      <KeyBanner info={st.ai_key} feature="item guesses" className="mt-sm" />
       {st.guess_items && st.ai_ready && (running ? <GuessProgress run={running} /> : (
         <SettingRow title={pending > 0 ? `${pending} typed expenses of the last 30 days not looked at` : 'Every typed expense of the last 30 days has been looked at'}
           help={last ? `Last run: ${last.checked} looked at · ${last.itemized} got items · ${last.none} without${last.failed ? ` · ${last.failed} failed` : ''}.` : 'Expenses saved before this was on are guessed here.'}>
@@ -368,9 +371,11 @@ function Setup() {
         <SettingRow title="Let the AI fill in every receipt" help={<>A few seconds after booking, the AI looks at the whole receipt — shop, day and time, items, your earlier visits there and the words you use at which time of day — and picks the category and description (lunch, not breakfast, at 17:52). Without an AI the rules below do it alone. {st.ai_ready ? <b>{st.ai_detail}.</b> : <span className="bad">{st.ai_detail}</span>}</>}>
           <Switch checked={st.ai_review && st.ai_ready} disabled={!st.ai_ready} onChange={v => save({ ai_review: v })} />
         </SettingRow>
+        <KeyNote info={st.ai_key} feature="receipt filling" on={st.ai_review && st.ai_ready} />
         <SettingRow title="Sort new products with AI" help={<>Each product nobody has categorised yet is sent once — its name only, with your category list and a few of your own bookings as examples — and the answer is remembered. {st.ai_ready ? <b>{st.ai_detail}.</b> : <span className="bad">{st.ai_detail}</span>}</>}>
           <Switch checked={st.ai_items} disabled={!st.ai_ready && !st.ai_items} onChange={v => save({ ai_items: v })} />
         </SettingRow>
+        <KeyNote info={st.ai_key} feature="product sorting" on={st.ai_items} />
         {st.ai_items && (
           <SettingRow title={st.unsorted_products > 0 ? `${st.unsorted_products} products not asked about yet` : 'Every product has been sorted'} help="Products from receipts scanned before the AI was on are sorted here. Asking again redoes the AI's answers (after you changed your categories, say); your own choices stay.">
             <div className="row" style={{ gap: 6 }}>
@@ -388,6 +393,7 @@ function Setup() {
         <SettingRow title="Check" help={st.group_job === 'ai' && !st.ai_ready ? <span className="bad">{st.ai_detail}</span> : st.group_job === 'ai' ? `Names of products it cannot place otherwise are sent once. ${st.ai_detail}.` : 'No AI: keywords and similar products only.'}>
           <Segmented size="sm" value={st.group_job} onChange={v => save({ group_job: v })} options={[{ value: 'off', label: 'Off' }, { value: 'keywords', label: 'Keywords' }, { value: 'ai', label: '+ AI', disabled: !st.ai_ready && st.group_job !== 'ai' }]} />
         </SettingRow>
+        {st.group_job === 'ai' && <KeyNote info={st.ai_key} feature="product grouping" on />}
         {st.group_job === 'ai' && <SettingRow title="Make the groups it suggests" help="When a product fits none of your groups, the AI creates a new one (Bakery, Pet food…) and puts it there. Off: they wait in the report for you to click Create."><Switch checked={st.group_auto_create} onChange={v => save({ group_auto_create: v })} /></SettingRow>}
         <SettingRow title="Also on every scan" help={`A receipt's new products are grouped the moment it is scanned (keywords and similar products${st.group_job === 'ai' ? ', then AI' : ''}); the daily check catches what is left.`}><Switch checked={st.group_on_scan} onChange={v => save({ group_on_scan: v })} /></SettingRow>
         {st.group_job !== 'off' && <>

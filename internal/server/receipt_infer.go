@@ -104,6 +104,17 @@ func (s *Server) receiptAI(ctx context.Context) (*ai.Client, string) {
 	if !c.ai.Configured() || !status.Ready {
 		return nil, status.Detail
 	}
+	if autoFeature(ctx) != "" && c.ai.Pocket != nil {
+		// work the app does by itself runs only on the person's API key in
+		// Pocket AI; once it said there is none, wait until there is one
+		if n := s.aiKeyNoticeFor(ctx, actorID(ctx)); n != nil {
+			if st := s.aiKeyStatus(ctx); st.uses && !st.apiKey {
+				return nil, n.Message
+			}
+			s.clearAIKeyNotice(ctx, actorID(ctx))
+		}
+		return c.ai.Background(), status.Detail
+	}
 	return c.ai, status.Detail
 }
 
@@ -111,6 +122,7 @@ func (s *Server) receiptAI(ctx context.Context) (*ai.Client, string) {
 // categories each product without one belongs to. Only product names are
 // sent, with the category list and examples of how the person books.
 func (s *Server) sortProducts(ctx context.Context, ids []int64, limit int) (asked, sorted int, err error) {
+	ctx = asFeature(ctx, featSorting)
 	uid := actorID(ctx)
 	todo, err := s.store.ProductsToSort(ctx, uid, ids, limit)
 	if err != nil || len(todo) == 0 {
@@ -163,8 +175,10 @@ func (s *Server) sortProducts(ctx context.Context, ids []int64, limit int) (aske
 		cancel()
 		s.store.LogAI(ctx, uid, "receipt-items", usage.Model, usage.PromptTokens, usage.CompletionTokens)
 		if err != nil {
+			s.aiRefused(ctx, err) // automatic: noted once, the products wait for a key
 			return asked, sorted, err
 		}
+		s.aiAnswered(ctx)
 		done := make([]int64, 0, len(batch))
 		for _, it := range out.Items {
 			if it.N < 1 || it.N > len(batch) {
@@ -254,6 +268,7 @@ func (s *Server) guessReceipt(ctx context.Context, r *store.Receipt) receiptGues
 // the shop and how they describe each category at which time of day. With the
 // review off, without an AI or when it fails, the rules' guess stands.
 func (s *Server) reviewReceipt(ctx context.Context, r *store.Receipt, g receiptGuess) receiptGuess {
+	ctx = asFeature(ctx, featReceipts)
 	rs := s.store.GetReceiptSettings(ctx, actorID(ctx))
 	if !rs.AIReview || r == nil || !r.Complete {
 		return g
@@ -338,9 +353,12 @@ func (s *Server) reviewReceipt(ctx context.Context, r *store.Receipt, g receiptG
 	cancel()
 	s.store.LogAI(ctx, uid, "receipt-review", usage.Model, usage.PromptTokens, usage.CompletionTokens)
 	if err != nil {
-		s.log.Warn("receipt: AI review", "receipt", r.ID, "err", err)
+		if !s.aiRefused(ctx, err) { // automatic without an API key: the rules' guess, noted once
+			s.log.Warn("receipt: AI review", "receipt", r.ID, "err", err)
+		}
 		return g
 	}
+	s.aiAnswered(ctx)
 	res := g
 	if id := int64(out.CategoryID); id > 0 && valid[id] {
 		res.CategoryID = &id

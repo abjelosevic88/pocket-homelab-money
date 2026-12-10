@@ -836,7 +836,7 @@ func (s *Server) retryReceiptScans(ctx context.Context) {
 		if p == nil {
 			continue
 		}
-		uctx := context.WithValue(ctx, userKey, u)
+		uctx := autoAI(context.WithValue(ctx, userKey, u), featReceipts) // a retry, not the person's scan
 		was := scan.Status
 		res, err := s.processScan(uctx, scan, p, "")
 		if err != nil {
@@ -1304,7 +1304,7 @@ func (s *Server) receiptSettingsOut(ctx context.Context) map[string]any {
 		"ai_ready": client != nil, "ai_detail": detail, "unsorted_products": len(unsorted),
 		"group_job": rs.GroupJob, "group_job_hour": rs.GroupJobHour, "group_job_notify": rs.GroupJobNotify, "group_on_scan": rs.GroupOnScan, "ai_review": rs.AIReview,
 		"guess_items": rs.GuessItems, "group_auto_create": rs.AutoGroups, "guess_pending": s.guessPending(ctx, 30), "guess_last": s.lastGuessRun(ctx),
-		"guess_running": runningGuess(actorID(ctx))}
+		"guess_running": runningGuess(actorID(ctx)), "ai_key": s.aiKeyInfo(ctx)}
 }
 
 func (s *Server) handleGetReceiptSettings(w http.ResponseWriter, r *http.Request) {

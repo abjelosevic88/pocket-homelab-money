@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, upload, V1 } from '../lib/api'
 import { useApp } from '../lib/app-context'
 import { addDays, decimalsOf, fmtBytes, fmtMoney, todayISO } from '../lib/format'
-import type { Attachment, Category, Kind, Receipt, Subscription, Template, Transaction } from '../lib/types'
+import type { AIKeyInfo, Attachment, Category, Kind, Receipt, Subscription, Template, Transaction } from '../lib/types'
 import { ReceiptCard } from './ReceiptCard'
 
 interface Part { category_id: number | null; amount: number | null; note: string }
@@ -11,6 +11,7 @@ import { CurrencySelect, MoneyInput } from './Money'
 import { AccountSelect, CategoryGrid, CategorySelect, KindTabs, TagInput } from './pickers'
 import { Select } from './Select'
 import { Icon } from './icons'
+import { KeyBanner } from './AIKey'
 
 export interface TxSeed {
   kind?: Kind; amount?: number | null; currency?: string; account_id?: number; to_account_id?: number | null; category_id?: number | null
@@ -363,6 +364,10 @@ export function TxModal({ id, seed, onClose, onChanged }: { id?: number; seed?: 
   useEffect(() => { if (id) api.get<Transaction>(`${V1}/transactions/${id}`).then(setTx).catch(() => onClose()) }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (tx?.receipt_id) api.get<Receipt>(`${V1}/transactions/${tx.id}/receipt`).then(setReceipt).catch(() => setReceipt(null)); else setReceipt(null) }, [tx?.id, tx?.receipt_id, tx?.updated_at])
   const [guessing, setGuessing] = useState(false)
+  const [aiKey, setAIKey] = useState<AIKeyInfo>()
+  const typedExpense = !!tx && !tx.receipt_id && tx.kind === 'expense' && tx.description.trim() !== ''
+  // automatic item guesses waiting for an API key in Pocket AI: said where the items would be
+  useEffect(() => { if (typedExpense) api.get<AIKeyInfo>(`${V1}/ai/key`).then(setAIKey).catch(() => {}) }, [typedExpense, tx?.id])
   const { toast } = useToast()
   const reload = () => { if (tx) api.get<Transaction>(`${V1}/transactions/${tx.id}`).then(setTx).catch(() => {}); onChanged() }
   const guess = async () => {
@@ -377,7 +382,8 @@ export function TxModal({ id, seed, onClose, onChanged }: { id?: number; seed?: 
   return (
     <Modal title={tx ? 'Transaction' : 'New transaction'} onClose={onClose}>
       {receipt && tx && <ReceiptCard receipt={receipt} tx={tx} onChanged={t => { setTx(t); onChanged() }} onRemoved={() => { setReceipt(null); reload() }} />}
-      {tx && !tx.receipt_id && tx.kind === 'expense' && tx.description.trim() !== '' && (
+      {typedExpense && <KeyBanner info={aiKey} feature="item guesses" className="mb-sm" />}
+      {typedExpense && (
         <button type="button" className="btn ghost sm" style={{ justifySelf: 'start', marginBottom: 8 }} disabled={guessing} onClick={guess}>
           <Icon name="sparkles" size={14} />{guessing ? 'Guessing items…' : 'Guess items from the description'}
         </button>

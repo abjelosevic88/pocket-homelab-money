@@ -66,6 +66,9 @@ type Server struct {
 	jobsMu      sync.Mutex
 	rounds      []jobRun             // the latest background rounds (jobs.go)
 	jobsRunning map[string]time.Time // "<user>:<job>" started by hand, still running
+
+	aiKeyMu sync.Mutex
+	aiKeys  map[int64]aiKeyState // does Pocket AI have the person's API key (ai_origin.go)
 }
 
 type resolvedURL struct {
@@ -555,6 +558,7 @@ func (s *Server) Router() http.Handler {
 
 			r.Post("/integrations/test", s.handleIntegrationTest)
 			r.Get("/ai/models", s.handleInferenceModels)
+			r.Get("/ai/key", s.handleAIKey)
 			r.Post("/notify/test", s.handleNotifyTest)
 			r.Post("/notify/run", s.handleNotifyRun)
 			r.Get("/travel/trips", s.handleTravelTrips)
