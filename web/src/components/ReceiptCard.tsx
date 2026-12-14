@@ -115,7 +115,7 @@ export function ReceiptCard({ receipt, tx, onChanged, onRemoved }: { receipt: Re
           <div className="rc-shop">
             <b>{m?.display_name || (byHand && r.shop_name) || 'Unknown shop'}</b>
             {byHand && r.shop_note && <div className="small">{r.shop_note}</div>}
-            <div className="muted small">{[r.location, m?.address, m?.city].filter(Boolean).join(' · ')}{m?.lat != null && m?.lng != null && <> · <a href={osmLink(m.lat, m.lng)} target="_blank" rel="noreferrer">📍 map</a></>}</div>
+            <div className="muted small">{[r.location, r.address || m?.address, r.city || m?.city].filter(Boolean).join(' · ')}{(() => { const lat = r.lat ?? tx?.lat ?? m?.lat, lng = r.lng ?? tx?.lng ?? m?.lng; return lat != null && lng != null && <> · <a href={osmLink(lat, lng)} target="_blank" rel="noreferrer">📍 map</a></> })()}</div>
           </div>
         )}
         <div className="rc-total">

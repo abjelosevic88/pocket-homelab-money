@@ -502,81 +502,405 @@ func itemVote(r *store.Receipt) (*int64, string) {
 // ---- shop locations ----
 
 var (
-	geoMu   sync.Mutex
-	geoLast time.Time
-	noNum   = regexp.MustCompile(`(?i)\s*\b(bb|b\.\s?b\.?|бб)\s*$`)
-	street  = regexp.MustCompile(`(?i)^(ulica|ul\.)\s+`)
-	houseNo = regexp.MustCompile(`(\d+)\s+([A-Za-z])\b`)
-	numbers = regexp.MustCompile(`\s*\d+\s*[A-Za-z]?\s*$`)
+	geoMu        sync.Mutex
+	geoLast      time.Time
+	noNum        = regexp.MustCompile(`(?i)\s*\b(?:(?:broj|br\.?)\s+)?(?:bb|b\.\s?b\.?|бб)\s*$`)
+	streetPrefix = regexp.MustCompile(`(?i)^(?:ulica\s+|ul\.\s*)`)
+	numLabel     = regexp.MustCompile(`(?i)\b(?:broj|br\.?|no\.?)\s*:?\s*(\d)`)
+	houseNo      = regexp.MustCompile(`(\d+)\s+([A-Za-z])\b`)
+	numRange     = regexp.MustCompile(`(\d+\s*[A-Za-z]?)\s*-\s*\d+\s*[A-Za-z]?\s*$`)
+	numbers      = regexp.MustCompile(`\s*\d+\s*[A-Za-z]?(?:\s*[-/]\s*\d+\s*[A-Za-z]?)?\s*$`)
+	geoTokenRe   = regexp.MustCompile(`[a-z0-9]+`)
 )
 
 var geoCountry = map[string]string{"BA-SRP": "ba", "BA": "ba", "RS": "rs", "ME": "me", "HR": "hr"}
 
-// placeShop looks the shop's address up once on OpenStreetMap (Nominatim,
-// at most one request a second) and stores the pin, or that there is none.
-func (s *Server) placeShop(ctx context.Context, m *store.Merchant) {
-	if m == nil || m.Geocoded || !s.store.GetReceiptSettings(ctx, actorID(ctx)).Geocode {
-		return
-	}
-	city := fiscal.Latinize(m.City)
-	queries := []string{}
-	// "Ulica Marije Dimić 7 A" → "Marije Dimić 7a", then the street alone, then the shop by name
-	addr := strings.TrimSpace(noNum.ReplaceAllString(fiscal.Latinize(m.Address), ""))
-	addr = houseNo.ReplaceAllString(street.ReplaceAllString(addr, ""), "$1$2")
-	if addr != "" && city != "" {
-		queries = append(queries, addr+", "+city)
-		if bare := strings.TrimSpace(numbers.ReplaceAllString(addr, "")); bare != "" && bare != addr {
-			queries = append(queries, bare+", "+city)
+var coarseGeoTypes = map[string]bool{
+	"continent": true, "country": true, "state": true, "region": true, "province": true,
+	"county": true, "municipality": true, "city": true, "town": true, "village": true,
+	"suburb": true, "quarter": true, "neighbourhood": true, "borough": true, "district": true,
+	"hamlet": true, "locality": true, "island": true, "postcode": true, "administrative": true,
+}
+
+type geoHit struct {
+	Lat         float64
+	Lng         float64
+	Class       string
+	Type        string
+	AddressType string
+	DisplayName string
+}
+
+// normalizeAddress turns Balkan fiscal receipt addresses ("Ulica srpska broj 109",
+// "Srpska br.111", "Ul.Milana Rakića Br.1", "Aleja svetog Save 69, TC \"M")
+// into clean street + house number strings that OpenStreetMap (Nominatim) understands.
+func normalizeAddress(raw string) string {
+	s := fiscal.Latinize(raw)
+	if i := strings.IndexByte(s, ','); i > 0 {
+		head := strings.TrimSpace(s[:i])
+		if hasLetter(head) {
+			s = head
 		}
 	}
-	if city != "" {
-		queries = append(queries, m.DisplayName+", "+city)
+	s = strings.Join(strings.Fields(s), " ")
+	s = streetPrefix.ReplaceAllString(s, "")
+	s = noNum.ReplaceAllString(s, "")
+	s = numLabel.ReplaceAllString(s, "$1")
+	s = houseNo.ReplaceAllString(s, "$1$2")
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.Trim(s, " ,.-")
+}
+
+func hasLetter(s string) bool {
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r > 127 {
+			return true
+		}
 	}
-	var lat, lng *float64
-	for _, q := range queries {
-		if la, ln, ok := s.nominatim(ctx, q, geoCountry[m.Country]); ok {
-			lat, lng = &la, &ln
+	return false
+}
+
+// isCoarseGeo reports whether a Nominatim hit is only a city/municipality/region
+// fallback rather than a street, house, building or venue.
+func isCoarseGeo(class, typ, addrType string) bool {
+	class, typ, addrType = strings.ToLower(class), strings.ToLower(typ), strings.ToLower(addrType)
+	if class == "" && typ == "" && addrType == "" {
+		return false
+	}
+	if class == "boundary" {
+		return true
+	}
+	if class == "place" {
+		switch typ {
+		case "house", "building", "plot", "isolated_dwelling", "farm":
+			return false
+		default:
+			return true
+		}
+	}
+	return coarseGeoTypes[addrType]
+}
+
+func geoTokens(s string) []string {
+	raw := geoTokenRe.FindAllString(fiscal.Fold(s), -1)
+	seen := map[string]bool{}
+	out := make([]string, 0, len(raw))
+	for _, tok := range raw {
+		if !seen[tok] {
+			seen[tok] = true
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// editDist1 reports whether two ASCII strings differ by at most one edit
+// (insertion, deletion or substitution).
+func editDist1(a, b string) bool {
+	if a == b {
+		return true
+	}
+	la, lb := len(a), len(b)
+	if la < lb {
+		a, b, la, lb = b, a, lb, la
+	}
+	if la-lb > 1 {
+		return false
+	}
+	i, j, diffs := 0, 0, 0
+	for i < la && j < lb {
+		if a[i] == b[j] {
+			i++
+			j++
+			continue
+		}
+		diffs++
+		if diffs > 1 {
+			return false
+		}
+		if la == lb {
+			i++
+			j++
+		} else {
+			i++
+		}
+	}
+	return true
+}
+
+func scoreGeoHit(hit geoHit, want []string) (score int, wordMatched bool) {
+	if len(want) == 0 || hit.DisplayName == "" {
+		return 0, false
+	}
+	got := geoTokens(hit.DisplayName)
+	gotSet := make(map[string]bool, len(got))
+	for _, g := range got {
+		gotSet[g] = true
+	}
+	for _, w := range want {
+		if isDigits(w) {
+			if gotSet[w] {
+				score += 4
+			}
+			continue
+		}
+		if len(w) < 3 {
+			continue
+		}
+		if gotSet[w] {
+			score += 3
+			wordMatched = true
+			continue
+		}
+		if len(w) >= 5 {
+			for _, g := range got {
+				if len(g) >= 5 && !isDigits(g) && editDist1(w, g) {
+					score += 2
+					wordMatched = true
+					break
+				}
+			}
+		}
+	}
+	return score, wordMatched
+}
+
+// pickGeoHit selects the best candidate from Nominatim results. When requireMatch
+// is true (used for business-name fallbacks when the receipt already had a street
+// address), multi-branch chains only match if a candidate matches the street words
+// (so a chain never pins a random wrong branch across town).
+func pickGeoHit(hits []geoHit, want []string, requireMatch bool) (float64, float64, bool) {
+	if len(hits) == 0 {
+		return 0, 0, false
+	}
+	hasWantWords := false
+	for _, w := range want {
+		if !isDigits(w) && len(w) >= 3 {
+			hasWantWords = true
 			break
 		}
 	}
-	if err := s.store.SetMerchantPlace(ctx, m.ID, lat, lng); err == nil {
-		m.Lat, m.Lng, m.Geocoded = lat, lng, true
+	bestIdx, bestScore := -1, 0
+	for i, h := range hits {
+		sc, wordOK := scoreGeoHit(h, want)
+		if requireMatch && hasWantWords && !wordOK {
+			continue
+		}
+		if sc > bestScore {
+			bestScore, bestIdx = sc, i
+		}
 	}
+	if bestIdx >= 0 {
+		return hits[bestIdx].Lat, hits[bestIdx].Lng, true
+	}
+	if requireMatch {
+		if len(hits) == 1 {
+			return hits[0].Lat, hits[0].Lng, true
+		}
+		return 0, 0, false
+	}
+	return hits[0].Lat, hits[0].Lng, true
 }
 
-func (s *Server) nominatim(ctx context.Context, q, country string) (float64, float64, bool) {
-	geoMu.Lock()
-	if wait := time.Second - time.Since(geoLast); wait > 0 {
-		time.Sleep(wait)
+// geocodePlace looks up a receipt's branch address on OpenStreetMap (Nominatim).
+// Returns (lat, lng, transientErr). On transient network/rate-limit errors without
+// a match, transientErr is true so the caller retries later instead of caching nil.
+func (s *Server) geocodePlace(ctx context.Context, country, rawAddress, rawCity, displayName string) (*float64, *float64, bool) {
+	city := strings.Join(strings.Fields(fiscal.Latinize(rawCity)), " ")
+	addr := normalizeAddress(rawAddress)
+	cc := geoCountry[country]
+	nameTokens := geoTokens(displayName)
+	hadTransient := false
+
+	tryQuery := func(q string, want []string, requireMatch bool) (*float64, *float64, bool) {
+		hits, transient := s.nominatim(ctx, q, cc)
+		if transient {
+			hadTransient = true
+			return nil, nil, false
+		}
+		if la, ln, ok := pickGeoHit(hits, want, requireMatch); ok {
+			return &la, &ln, true
+		}
+		return nil, nil, false
 	}
-	geoLast = time.Now()
-	geoMu.Unlock()
-	v := url.Values{"q": {q}, "format": {"json"}, "limit": {"1"}}
+
+	if addr != "" && city != "" {
+		if la, ln, ok := tryQuery(addr+", "+city, nameTokens, false); ok {
+			return la, ln, false
+		}
+		if single := strings.TrimSpace(numRange.ReplaceAllString(addr, "$1")); single != "" && single != addr {
+			if la, ln, ok := tryQuery(single+", "+city, nameTokens, false); ok {
+				return la, ln, false
+			}
+		}
+		if bare := strings.TrimSpace(numbers.ReplaceAllString(addr, "")); bare != "" && bare != addr {
+			if la, ln, ok := tryQuery(bare+", "+city, nameTokens, false); ok {
+				return la, ln, false
+			}
+		}
+	}
+	if displayName != "" && city != "" {
+		if addr != "" {
+			if la, ln, ok := tryQuery(displayName+", "+city, geoTokens(addr), true); ok {
+				return la, ln, false
+			}
+		} else {
+			if la, ln, ok := tryQuery(displayName+", "+city, nil, false); ok {
+				return la, ln, false
+			}
+		}
+	}
+	return nil, nil, hadTransient
+}
+
+// placeReceipt looks a receipt's branch address up once on OpenStreetMap
+// (reusing an already-geocoded receipt for the same merchant+branch address)
+// and stores the pin on the receipt (and merchant when appropriate).
+// Reports whether it made a live geocoder lookup.
+func (s *Server) placeReceipt(ctx context.Context, r *store.Receipt) bool {
+	if r == nil || r.Geocoded || !s.store.GetReceiptSettings(ctx, actorID(ctx)).Geocode {
+		return false
+	}
+	m := r.Merchant
+	if m == nil && r.MerchantID != nil {
+		if loaded, err := s.store.GetMerchant(ctx, r.UserID, *r.MerchantID); err == nil {
+			m, r.Merchant = loaded, loaded
+		}
+	}
+	country := r.Country
+	addr, city, displayName := r.Address, r.City, ""
+	if m != nil {
+		if country == "" {
+			country = m.Country
+		}
+		if addr == "" {
+			addr = m.Address
+		}
+		if city == "" {
+			city = m.City
+		}
+		displayName = m.DisplayName
+	}
+	if addr == "" && city == "" {
+		return false
+	}
+	if r.MerchantID != nil {
+		if la, ln, ok := s.store.CachedReceiptPlace(ctx, r.UserID, *r.MerchantID, country, addr, city); ok {
+			if err := s.store.SetReceiptPlace(ctx, r.ID, la, ln); err == nil {
+				r.Lat, r.Lng, r.Geocoded = la, ln, true
+			}
+			return false
+		}
+	}
+	lat, lng, transient := s.geocodePlace(ctx, country, addr, city, displayName)
+	if transient {
+		return true
+	}
+	if err := s.store.SetReceiptPlace(ctx, r.ID, lat, lng); err == nil {
+		r.Lat, r.Lng, r.Geocoded = lat, lng, true
+	}
+	if m != nil && (!m.Geocoded || m.Lat == nil || strings.EqualFold(addr, m.Address)) {
+		if err := s.store.SetMerchantPlace(ctx, m.ID, lat, lng); err == nil {
+			m.Lat, m.Lng, m.Geocoded = lat, lng, true
+		}
+	}
+	return true
+}
+
+// receiptCoords returns the receipt's own map pin, or a cached pin from an
+// earlier receipt at the same merchant and branch address.
+func (s *Server) receiptCoords(ctx context.Context, r *store.Receipt) (*float64, *float64) {
+	if r == nil {
+		return nil, nil
+	}
+	if r.Lat != nil && r.Lng != nil {
+		return r.Lat, r.Lng
+	}
+	if r.Geocoded || r.MerchantID == nil {
+		return nil, nil
+	}
+	country, addr, city := r.Country, r.Address, r.City
+	if m := r.Merchant; m != nil {
+		if country == "" {
+			country = m.Country
+		}
+		if addr == "" {
+			addr = m.Address
+		}
+		if city == "" {
+			city = m.City
+		}
+	}
+	if la, ln, ok := s.store.CachedReceiptPlace(ctx, r.UserID, *r.MerchantID, country, addr, city); ok && la != nil && ln != nil {
+		return la, ln
+	}
+	return nil, nil
+}
+
+func (s *Server) nominatim(ctx context.Context, q, country string) ([]geoHit, bool) {
+	if receiptTransport == nil {
+		geoMu.Lock()
+		if wait := 1100*time.Millisecond - time.Since(geoLast); wait > 0 {
+			time.Sleep(wait)
+		}
+		geoLast = time.Now()
+		geoMu.Unlock()
+	}
+	v := url.Values{"q": {q}, "format": {"json"}, "limit": {"5"}}
 	if country != "" {
 		v.Set("countrycodes", country)
 	}
-	gctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(gctx, http.MethodGet, "https://nominatim.openstreetmap.org/search?"+v.Encode(), nil)
 	if err != nil {
-		return 0, 0, false
+		return nil, false
 	}
 	req.Header.Set("User-Agent", s.cfg.UserAgent)
 	res, err := s.receiptHTTP().Do(req)
 	if err != nil {
-		return 0, 0, false
+		return nil, true
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
+		return nil, true
+	}
 	var out []struct {
-		Lat string `json:"lat"`
-		Lon string `json:"lon"`
+		Lat         string `json:"lat"`
+		Lon         string `json:"lon"`
+		Class       string `json:"class"`
+		Type        string `json:"type"`
+		AddressType string `json:"addresstype"`
+		DisplayName string `json:"display_name"`
 	}
-	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out) != nil || len(out) == 0 {
-		return 0, 0, false
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out) != nil {
+		return nil, false
 	}
-	la, e1 := strconv.ParseFloat(out[0].Lat, 64)
-	ln, e2 := strconv.ParseFloat(out[0].Lon, 64)
-	return la, ln, e1 == nil && e2 == nil
+	hits := make([]geoHit, 0, len(out))
+	for _, it := range out {
+		if isCoarseGeo(it.Class, it.Type, it.AddressType) {
+			continue
+		}
+		la, e1 := strconv.ParseFloat(it.Lat, 64)
+		ln, e2 := strconv.ParseFloat(it.Lon, 64)
+		if e1 != nil || e2 != nil {
+			continue
+		}
+		hits = append(hits, geoHit{Lat: la, Lng: ln, Class: it.Class, Type: it.Type, AddressType: it.AddressType, DisplayName: it.DisplayName})
+	}
+	return hits, false
 }
 
 // ---- learning from the person's edits ----
@@ -867,31 +1191,82 @@ func (s *Server) handlePeekReceipt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// locateReceipts gives transactions booked from receipts before shops were
-// put on the map their shop's pin (a few per run: the map service allows
-// one lookup a second). Goes through the normal update, so webhooks (Pocket
-// Day) see the change.
+// locateReceipts gives transactions booked from receipts their branch's map
+// pin (a few live lookups per run: Nominatim allows one request a second, while
+// cached branches finish right away). Goes through the normal update, so
+// webhooks and Pocket changes see the update.
 func (s *Server) locateReceipts(ctx context.Context) {
 	if !s.store.GetReceiptSettings(ctx, actorID(ctx)).Geocode {
 		return
 	}
-	recs, err := s.store.ReceiptsWithoutPlace(ctx, actorID(ctx), 10)
+	s.backfillOnce.Do(func() {
+		if n, err := s.store.BackfillReceiptAddresses(ctx); err != nil {
+			s.log.Warn("receipt: backfill addresses", "err", err)
+		} else if n > 0 {
+			s.log.Info("receipt: backfilled branch addresses", "count", n)
+		}
+	})
+	recs, err := s.store.ReceiptsWithoutPlace(ctx, actorID(ctx), 500)
 	if err != nil {
 		return
 	}
+	origMerchantCoords := map[int64][2]float64{}
+	live := 0
 	for i := range recs {
-		m, err := s.store.GetMerchant(ctx, recs[i].UserID, *recs[i].MerchantID)
-		if err != nil {
+		r := &recs[i]
+		if r.MerchantID != nil {
+			if m, err := s.store.GetMerchant(ctx, r.UserID, *r.MerchantID); err == nil {
+				r.Merchant = m
+				if _, seen := origMerchantCoords[m.ID]; !seen && m.Lat != nil && m.Lng != nil {
+					origMerchantCoords[m.ID] = [2]float64{*m.Lat, *m.Lng}
+				}
+			}
+		}
+		if live >= 50 && !r.Geocoded {
+			// Check cache only once live budget is reached
+			if r.MerchantID == nil {
+				continue
+			}
+			addr, city, country := r.Address, r.City, r.Country
+			if r.Merchant != nil {
+				if addr == "" {
+					addr = r.Merchant.Address
+				}
+				if city == "" {
+					city = r.Merchant.City
+				}
+				if country == "" {
+					country = r.Merchant.Country
+				}
+			}
+			if _, _, ok := s.store.CachedReceiptPlace(ctx, r.UserID, *r.MerchantID, country, addr, city); !ok {
+				continue
+			}
+		}
+		if s.placeReceipt(ctx, r) {
+			live++
+		}
+		if r.Lat == nil || r.Lng == nil || r.TransactionID == nil {
 			continue
 		}
-		s.placeShop(ctx, m)
-		if m.Lat == nil || m.Lng == nil || recs[i].TransactionID == nil {
+		t, err := s.store.GetTransaction(ctx, *r.TransactionID)
+		if err != nil || !s.canWrite(ctx, t.AccountID) {
 			continue
 		}
-		t, err := s.store.GetTransaction(ctx, *recs[i].TransactionID)
-		if err != nil || t.Lat != nil || !s.canWrite(ctx, t.AccountID) {
-			continue
+		if t.Lat != nil && t.Lng != nil {
+			if *t.Lat == *r.Lat && *t.Lng == *r.Lng {
+				continue
+			}
+			fromOldMerchant := false
+			if r.MerchantID != nil {
+				if orig, ok := origMerchantCoords[*r.MerchantID]; ok && *t.Lat == orig[0] && *t.Lng == orig[1] {
+					fromOldMerchant = true
+				}
+			}
+			if t.Source != "receipt" && !fromOldMerchant {
+				continue
+			}
 		}
-		s.updateTxFrom(ctx, t, &txIn{Lat: m.Lat, Lng: m.Lng})
+		s.updateTxFrom(ctx, t, &txIn{Lat: r.Lat, Lng: r.Lng})
 	}
 }

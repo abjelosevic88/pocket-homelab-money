@@ -84,8 +84,15 @@ func (s *Server) handlePlaces(w http.ResponseWriter, r *http.Request) {
 			}
 			if rec != nil {
 				it.Items = len(rec.Items)
+				it.Shop = payeeFor(rec)
+				it.Address, it.City = rec.Address, rec.City
 				if m := rec.Merchant; m != nil {
-					it.Shop, it.Address, it.City = payeeFor(rec), m.Address, m.City
+					if it.Address == "" {
+						it.Address = m.Address
+					}
+					if it.City == "" {
+						it.City = m.City
+					}
 				}
 			}
 		}

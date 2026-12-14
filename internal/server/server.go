@@ -67,8 +67,9 @@ type Server struct {
 	rounds      []jobRun             // the latest background rounds (jobs.go)
 	jobsRunning map[string]time.Time // "<user>:<job>" started by hand, still running
 
-	aiKeyMu sync.Mutex
-	aiKeys  map[int64]aiKeyState // does Pocket AI have the person's API key (ai_origin.go)
+	aiKeyMu      sync.Mutex
+	aiKeys       map[int64]aiKeyState // does Pocket AI have the person's API key (ai_origin.go)
+	backfillOnce sync.Once
 }
 
 type resolvedURL struct {

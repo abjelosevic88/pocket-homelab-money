@@ -312,6 +312,7 @@ func (s *Server) receiptRow(ctx context.Context, uid int64, rec *fiscal.Receipt,
 	case rec.Merchant.TaxID != "" && rec.Merchant.Name != "":
 		shop := rec.Merchant
 		shop.Address, shop.City = fiscal.Latinize(shop.Address), fiscal.Latinize(shop.City)
+		r.Address, r.City = shop.Address, shop.City
 		m, err := s.store.UpsertMerchant(ctx, uid, rec.Country, shop)
 		if err != nil {
 			return nil, err
@@ -547,11 +548,11 @@ func (s *Server) groupOnScan(ctx context.Context, r *store.Receipt, mode string)
 	return r
 }
 
-// enrichReceipt does the slow lookups: the shop's map pin, the product
+// enrichReceipt does the slow lookups: the branch's map pin, the product
 // check's passes (similar products, the AI) for the receipt's new products
 // and, when switched on, the AI sorting of products nobody categorised yet.
 func (s *Server) enrichReceipt(ctx context.Context, r *store.Receipt, rs store.ReceiptSettings) *store.Receipt {
-	s.placeShop(ctx, r.Merchant)
+	s.placeReceipt(ctx, r)
 	if rs.GroupOnScan && rs.GroupJob == "ai" {
 		r = s.groupOnScan(ctx, r, "ai")
 	}
@@ -627,8 +628,8 @@ func (s *Server) bookReceipt(ctx context.Context, r *store.Receipt, hint *int64)
 	if cat != nil {
 		in.CategoryID = cat
 	}
-	if m := r.Merchant; m != nil && m.Lat != nil && m.Lng != nil {
-		in.Lat, in.Lng = m.Lat, m.Lng
+	if la, ln := s.receiptCoords(ctx, r); la != nil && ln != nil {
+		in.Lat, in.Lng = la, ln
 	}
 	if rs.SplitItems {
 		if parts := receiptSplits(r, cat); parts != nil {
@@ -705,8 +706,8 @@ func (s *Server) refineLater(ctx context.Context, receiptID, txID int64, bookedC
 				in.Description, changed = &d, true
 			}
 		}
-		if t.Lat == nil && r.Merchant != nil && r.Merchant.Lat != nil && r.Merchant.Lng != nil {
-			in.Lat, in.Lng, changed = r.Merchant.Lat, r.Merchant.Lng, true
+		if la, ln := s.receiptCoords(ctx, r); t.Lat == nil && la != nil && ln != nil {
+			in.Lat, in.Lng, changed = la, ln, true
 		}
 		if changed {
 			t = s.updateTxFrom(ctx, t, &in)
@@ -749,8 +750,8 @@ func (s *Server) fillFromReceipt(ctx context.Context, t *store.Transaction, r *s
 			_ = s.store.SetReceiptReason(ctx, r.ID, g.Reason)
 		}
 	}
-	if t.Lat == nil && r.Merchant != nil && r.Merchant.Lat != nil {
-		in.Lat, in.Lng = r.Merchant.Lat, r.Merchant.Lng
+	if la, ln := s.receiptCoords(ctx, r); t.Lat == nil && la != nil && ln != nil {
+		in.Lat, in.Lng = la, ln
 		changed = true
 	}
 	if !changed {

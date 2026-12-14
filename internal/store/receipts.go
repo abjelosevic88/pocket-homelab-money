@@ -76,6 +76,11 @@ type Receipt struct {
 	InvoiceNumber  string            `json:"invoice_number"`
 	MerchantID     *int64            `json:"merchant_id"`
 	Location       string            `json:"location"`
+	Address        string            `json:"address"`
+	City           string            `json:"city"`
+	Lat            *float64          `json:"lat"`
+	Lng            *float64          `json:"lng"`
+	Geocoded       bool              `json:"geocoded"`
 	IssuedAt       string            `json:"issued_at"`
 	Date           string            `json:"date"`
 	Time           string            `json:"time"`
@@ -423,9 +428,100 @@ func (s *Store) SetMerchantPlace(ctx context.Context, id int64, lat, lng *float6
 	return err
 }
 
+// SetReceiptPlace stores where a receipt's branch is (nil: looked up, not found).
+func (s *Store) SetReceiptPlace(ctx context.Context, id int64, lat, lng *float64) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE receipts SET lat = ?, lng = ?, geocoded = 1 WHERE id = ?`, nullF(lat), nullF(lng), id)
+	return err
+}
+
+// CachedReceiptPlace looks up an already-geocoded receipt for the same merchant
+// and branch address so repeat visits to the same shop/branch skip Nominatim.
+func (s *Store) CachedReceiptPlace(ctx context.Context, userID, merchantID int64, country, address, city string) (*float64, *float64, bool) {
+	var lat, lng sql.NullFloat64
+	var err error
+	if address != "" {
+		err = s.DB.QueryRowContext(ctx, `SELECT lat, lng FROM receipts
+			WHERE user_id = ? AND merchant_id = ? AND country = ? AND lower(address) = lower(?) AND lower(city) = lower(?) AND geocoded = 1
+			ORDER BY lat IS NULL, id DESC LIMIT 1`, userID, merchantID, country, address, city).Scan(&lat, &lng)
+	} else {
+		err = s.DB.QueryRowContext(ctx, `SELECT lat, lng FROM receipts
+			WHERE user_id = ? AND merchant_id = ? AND address = '' AND lower(city) = lower(?) AND geocoded = 1
+			ORDER BY lat IS NULL, id DESC LIMIT 1`, userID, merchantID, city).Scan(&lat, &lng)
+	}
+	if err != nil {
+		return nil, nil, false
+	}
+	var la, ln *float64
+	if lat.Valid && lng.Valid {
+		v1, v2 := lat.Float64, lng.Float64
+		la, ln = &v1, &v2
+	}
+	return la, ln, true
+}
+
+// BackfillReceiptAddresses fills receipts.address and receipts.city for older
+// fiscal receipts stored before per-receipt branch addresses were kept, reading
+// the saved tax-office response when present and falling back to the merchant.
+func (s *Store) BackfillReceiptAddresses(ctx context.Context) (int, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT r.id, COALESCE(m.address, ''), COALESCE(m.city, ''),
+		COALESCE((SELECT rs.raw FROM receipt_scans rs WHERE rs.receipt_id = r.id AND rs.raw != '' ORDER BY rs.id DESC LIMIT 1), '')
+		FROM receipts r LEFT JOIN merchants m ON m.id = r.merchant_id
+		WHERE r.provider != '`+AIProvider+`' AND r.merchant_id IS NOT NULL AND r.address = '' AND r.city = ''`)
+	if err != nil {
+		return 0, err
+	}
+	type todo struct {
+		id         int64
+		addr, city string
+	}
+	var updates []todo
+	for rows.Next() {
+		var id int64
+		var mAddr, mCity, raw string
+		if err := rows.Scan(&id, &mAddr, &mCity, &raw); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		var addr, city string
+		if raw != "" {
+			var doc struct {
+				InvoiceRequest struct {
+					Address string `json:"address"`
+					City    string `json:"city"`
+				} `json:"invoiceRequest"`
+			}
+			if json.Unmarshal([]byte(raw), &doc) == nil {
+				addr = strings.TrimSpace(doc.InvoiceRequest.Address)
+				city = strings.TrimSpace(doc.InvoiceRequest.City)
+			}
+		}
+		if addr == "" {
+			addr = mAddr
+		}
+		if city == "" {
+			city = mCity
+		}
+		addr, city = fiscal.Latinize(addr), fiscal.Latinize(city)
+		if addr != "" || city != "" {
+			updates = append(updates, todo{id: id, addr: addr, city: city})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, u := range updates {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE receipts SET address = ?, city = ? WHERE id = ?`, u.addr, u.city, u.id); err == nil {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // ---- receipts ----
 
-const receiptCols = `r.id, r.user_id, r.provider, r.country, r.receipt_key, r.invoice_number, r.merchant_id, r.location, r.issued_at, r.date, r.time, r.currency,
+const receiptCols = `r.id, r.user_id, r.provider, r.country, r.receipt_key, r.invoice_number, r.merchant_id, r.location, r.address, r.city, r.lat, r.lng, r.geocoded, r.issued_at, r.date, r.time, r.currency,
 	r.total, r.tax_total, r.method, r.payments, r.kind, r.invoice_type, r.referent, r.cashier, r.device, r.journal, r.url, r.complete, r.has_items, r.transaction_id,
 	r.created_at, r.updated_at, (SELECT COUNT(1) FROM receipt_items i WHERE i.receipt_id = r.id), r.category_reason,
 	r.shop_name, r.shop_note, EXISTS(SELECT 1 FROM receipt_scans s WHERE s.receipt_id = r.id AND s.next_try_at != '')`
@@ -433,7 +529,7 @@ const receiptCols = `r.id, r.user_id, r.provider, r.country, r.receipt_key, r.in
 func scanReceipt(row interface{ Scan(...any) error }) (*Receipt, error) {
 	var r Receipt
 	var payments string
-	if err := row.Scan(&r.ID, &r.UserID, &r.Provider, &r.Country, &r.Key, &r.InvoiceNumber, &r.MerchantID, &r.Location, &r.IssuedAt, &r.Date, &r.Time, &r.Currency,
+	if err := row.Scan(&r.ID, &r.UserID, &r.Provider, &r.Country, &r.Key, &r.InvoiceNumber, &r.MerchantID, &r.Location, &r.Address, &r.City, &r.Lat, &r.Lng, &r.Geocoded, &r.IssuedAt, &r.Date, &r.Time, &r.Currency,
 		&r.Total, &r.TaxTotal, &r.Method, &payments, &r.Kind, &r.InvoiceType, &r.Referent, &r.Cashier, &r.Device, &r.Journal, &r.URL, &r.Complete, &r.HasItems, &r.TransactionID,
 		&r.CreatedAt, &r.UpdatedAt, &r.ItemCount, &r.CategoryReason,
 		&r.ShopName, &r.ShopNote, &r.StillTrying); err != nil {
@@ -588,19 +684,19 @@ func (s *Store) SaveReceipt(ctx context.Context, r *Receipt, items []fiscal.Item
 	}
 	defer tx.Rollback() //nolint:errcheck
 	if r.ID == 0 {
-		res, err := tx.ExecContext(ctx, `INSERT INTO receipts (user_id, provider, country, receipt_key, invoice_number, merchant_id, location, issued_at, date, time, currency,
+		res, err := tx.ExecContext(ctx, `INSERT INTO receipts (user_id, provider, country, receipt_key, invoice_number, merchant_id, location, address, city, lat, lng, geocoded, issued_at, date, time, currency,
 			total, tax_total, method, payments, kind, invoice_type, referent, cashier, device, journal, url, complete, has_items, transaction_id)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			r.UserID, r.Provider, r.Country, r.Key, r.InvoiceNumber, nullI(r.MerchantID), r.Location, r.IssuedAt, r.Date, r.Time, r.Currency,
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.UserID, r.Provider, r.Country, r.Key, r.InvoiceNumber, nullI(r.MerchantID), r.Location, r.Address, r.City, nullF(r.Lat), nullF(r.Lng), boolInt(r.Geocoded), r.IssuedAt, r.Date, r.Time, r.Currency,
 			r.Total, r.TaxTotal, r.Method, string(payments), r.Kind, r.InvoiceType, r.Referent, r.Cashier, r.Device, r.Journal, r.URL, boolInt(r.Complete), boolInt(r.HasItems), nullI(r.TransactionID))
 		if err != nil {
 			return conflict(err)
 		}
 		r.ID, _ = res.LastInsertId()
 	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE receipts SET invoice_number=?, merchant_id=?, location=?, issued_at=?, date=?, time=?, currency=?, total=?, tax_total=?, method=?, payments=?,
+		if _, err := tx.ExecContext(ctx, `UPDATE receipts SET invoice_number=?, merchant_id=?, location=?, address=?, city=?, lat=?, lng=?, geocoded=?, issued_at=?, date=?, time=?, currency=?, total=?, tax_total=?, method=?, payments=?,
 			kind=?, invoice_type=?, referent=?, cashier=?, device=?, journal=?, url=?, complete=?, has_items=?, transaction_id=?, updated_at=? WHERE id=?`,
-			r.InvoiceNumber, nullI(r.MerchantID), r.Location, r.IssuedAt, r.Date, r.Time, r.Currency, r.Total, r.TaxTotal, r.Method, string(payments),
+			r.InvoiceNumber, nullI(r.MerchantID), r.Location, r.Address, r.City, nullF(r.Lat), nullF(r.Lng), boolInt(r.Geocoded), r.IssuedAt, r.Date, r.Time, r.Currency, r.Total, r.TaxTotal, r.Method, string(payments),
 			r.Kind, r.InvoiceType, r.Referent, r.Cashier, r.Device, r.Journal, r.URL, boolInt(r.Complete), boolInt(r.HasItems), nullI(r.TransactionID), Now(), r.ID); err != nil {
 			return err
 		}
@@ -1419,11 +1515,13 @@ func (s *Store) ProductCheckRuns(ctx context.Context, userID int64, limit int) (
 	return out, rows.Err()
 }
 
-// ReceiptsWithoutPlace are the person's receipts whose transaction has no
-// location yet (booked before shops were put on the map).
+// ReceiptsWithoutPlace are the person's fiscal receipts that still need a map
+// pin (not geocoded yet, or geocoded but not yet copied to their transaction).
 func (s *Store) ReceiptsWithoutPlace(ctx context.Context, userID int64, limit int) ([]Receipt, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+receiptCols+` FROM receipts r JOIN transactions t ON t.id = r.transaction_id
-		WHERE r.user_id = ? AND r.merchant_id IS NOT NULL AND t.lat IS NULL ORDER BY r.id DESC LIMIT ?`, userID, limit)
+		WHERE r.user_id = ? AND r.provider != '`+AIProvider+`' AND r.merchant_id IS NOT NULL
+			AND (r.geocoded = 0 OR (r.lat IS NOT NULL AND t.lat IS NULL))
+		ORDER BY r.id DESC LIMIT ?`, userID, limit)
 	if err != nil {
 		return nil, err
 	}

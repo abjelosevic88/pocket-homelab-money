@@ -166,6 +166,7 @@ export interface ReceiptItem {
 export type PayMethod = 'cash' | 'card' | 'transfer' | 'voucher' | 'check' | 'other' | ''
 export interface Receipt {
   id: number; user_id: number; provider: string; country: string; receipt_key: string; invoice_number: string; merchant_id: number | null; location: string
+  address?: string; city?: string; lat?: number | null; lng?: number | null; geocoded?: boolean
   issued_at: string; date: string; time: string; currency: string; total: number; tax_total: number; method: PayMethod; payments: { method: PayMethod; amount: number }[]
   kind: 'sale' | 'refund'; invoice_type: string; referent: string; cashier: string; device: string; journal?: string; url: string
   complete: boolean; has_items: boolean; transaction_id: number | null; created_at: string; updated_at: string
